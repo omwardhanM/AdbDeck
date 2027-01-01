@@ -147,9 +147,18 @@ class AdbDeckEngineTest {
                     val tvState = engine.state.value.devices.first { it.device.id == d2.id }
                     assertEquals(true, tvState.device.capabilities.cmdInput)
 
-                    // Instant switch without reconnecting
+                    // Instant switch without reconnecting (covers both autoConnect=false and warm autoConnect=true)
                     val jioAcceptsBeforeSwitch = jio.acceptedConnections.get()
+                    val tvAcceptsBeforeSwitch = tv.acceptedConnections.get()
                     engine.selectDevice(d1.id, autoConnect = false).getOrThrow()
+                    assertEquals(d1.id, engine.state.value.activeDeviceId)
+                    assertEquals(jioAcceptsBeforeSwitch, jio.acceptedConnections.get())
+
+                    engine.selectDevice(d2.id, autoConnect = true).getOrThrow()
+                    assertEquals(d2.id, engine.state.value.activeDeviceId)
+                    assertEquals(tvAcceptsBeforeSwitch, tv.acceptedConnections.get())
+
+                    engine.selectDevice(d1.id, autoConnect = true).getOrThrow()
                     assertEquals(d1.id, engine.state.value.activeDeviceId)
                     assertEquals(jioAcceptsBeforeSwitch, jio.acceptedConnections.get())
 

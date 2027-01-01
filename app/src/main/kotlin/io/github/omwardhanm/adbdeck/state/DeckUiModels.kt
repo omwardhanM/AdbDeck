@@ -133,10 +133,7 @@ object DeckUiFormat {
     }
 
     fun statusLabel(status: ConnectionStatus): String = when (status) {
-        is ConnectionStatus.Connected -> {
-            val ms = status.lastLatencyMs
-            if (ms != null) "Connected · ${ms}ms" else "Connected"
-        }
+        is ConnectionStatus.Connected -> "Connected"
         is ConnectionStatus.Connecting -> "Connecting…"
         is ConnectionStatus.AwaitingAuthorization -> when (val ch = status.challenge) {
             PairingChallenge.ConfirmOnDevice -> "Allow on TV"

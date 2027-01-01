@@ -42,7 +42,7 @@ class DeckUiFormattingTest {
 
     @Test
     fun statusAndPowerLabels() {
-        assertEquals("Connected · 7ms", DeckUiFormat.statusLabel(ConnectionStatus.Connected(10L, "TV", 7L)))
+        assertEquals("Connected", DeckUiFormat.statusLabel(ConnectionStatus.Connected(10L, "TV", 7L)))
         assertEquals("Connected", DeckUiFormat.statusLabel(ConnectionStatus.Connected(10L, "TV", null)))
         assertEquals("Allow on TV", DeckUiFormat.statusLabel(ConnectionStatus.AwaitingAuthorization(PairingChallenge.ConfirmOnDevice)))
         assertEquals("Enter hex code", DeckUiFormat.statusLabel(ConnectionStatus.AwaitingAuthorization(PairingChallenge.EnterHexCode(6))))

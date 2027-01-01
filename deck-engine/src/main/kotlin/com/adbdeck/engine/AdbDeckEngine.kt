@@ -372,11 +372,10 @@ class AdbDeckEngine(
         )
         val snapshot = repository.upsertDevice(record, setActive = selectAndConnect)
         val saved = snapshot.devices.first { it.endpoint.key == endpoint.key }
+        publishState()
         if (selectAndConnect) {
             touchLru(saved.id)
             connectRecord(saved)
-        } else {
-            publishState()
         }
         return Result.success(saved)
     }
@@ -418,11 +417,10 @@ class AdbDeckEngine(
         )
         val snapshot = repository.upsertDevice(record, setActive = selectAndConnect)
         val saved = snapshot.devices.first { it.endpoint.key == targetEndpoint.key }
+        publishState()
         if (selectAndConnect) {
             touchLru(saved.id)
             connectRecord(saved)
-        } else {
-            publishState()
         }
         return Result.success(saved)
     }
@@ -462,10 +460,9 @@ class AdbDeckEngine(
             ?: return Result.failure(AdbDeckException(DeckError.DeviceNotFound(deviceId)))
         repository.setActiveDevice(deviceId)
         touchLru(deviceId)
+        publishState()
         if (autoConnect) {
             connectRecord(device)
-        } else {
-            publishState()
         }
         return Result.success(Unit)
     }
