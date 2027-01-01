@@ -9,7 +9,6 @@ import io.github.omwardhanm.adbdeck.service.KeepAliveService
 import com.adbdeck.android.AndroidAdbDeckFactory
 import com.adbdeck.core.model.ConnectionStatus
 import com.adbdeck.core.model.DeckEvent
-import com.adbdeck.core.model.DeviceCategory
 import com.adbdeck.core.model.DeviceId
 import com.adbdeck.core.model.DeviceProtocol
 import com.adbdeck.core.model.DiscoveredEndpoint
@@ -33,13 +32,14 @@ import java.util.concurrent.atomic.AtomicLong
 
 class AdbDeckViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = UiPrefs(application)
-    val engine: AdbDeckEngine = AndroidAdbDeckFactory.create(application)
+    private val engine: AdbDeckEngine = AndroidAdbDeckFactory.create(application)
 
     private val bannerSeq = AtomicLong(0L)
     private var bannerJob: Job? = null
+    private var appsLoadJob: Job? = null
     private var lastKeepAliveSignature: String? = null
     // Hold a strong ref here so KeepAliveService's WeakReference isn't GC'd while ViewModel lives.
-    private val disconnectHandler: () -> Unit = { disconnectAllConnected() }
+    private val disconnectHandler: () -> Unit = { disconnectAllActive() }
 
     private val _uiState = MutableStateFlow(
         DeckUiState(
@@ -47,7 +47,6 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
             dynamicColor = prefs.loadDynamicColor(),
             hapticsEnabled = prefs.loadHapticsEnabled(),
             keepRunningInBackground = prefs.loadKeepRunningInBackground(),
-            showRunningNotification = prefs.loadShowRunningNotification(),
             seenNearbyKeys = prefs.loadSeenNearbyKeys(),
             activeTab = prefs.loadLastTab()
         )
@@ -63,12 +62,19 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update { current ->
                     val pairing = current.pairing?.let { p ->
                         val status = deck.devices.firstOrNull { it.device.id == p.deviceId }?.status
-                        if (status is ConnectionStatus.AwaitingAuthorization) {
-                            p.copy(challenge = status.challenge)
-                        } else {
-                            p
+                        when (status) {
+                            is ConnectionStatus.AwaitingAuthorization -> {
+                                if (status.challenge != p.challenge) {
+                                    p.copy(challenge = status.challenge, busy = false, errorMessage = null)
+                                } else {
+                                    p
+                                }
+                            }
+                            null, ConnectionStatus.Disconnected -> null
+                            else -> p
                         }
                     }
+                    val closePairing = current.activeSheet == ActiveSheet.PAIRING && pairing == null
                     val nextSeen = if (current.activeSheet == ActiveSheet.DEVICES && deck.nearby.isNotEmpty()) {
                         mergeSeenNearbyKeys(current.seenNearbyKeys, deck.nearby)?.also { newlySeen = it }
                             ?: current.seenNearbyKeys
@@ -78,6 +84,7 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
                     current.copy(
                         deck = deck,
                         pairing = pairing,
+                        activeSheet = if (closePairing) ActiveSheet.NONE else current.activeSheet,
                         seenNearbyKeys = nextSeen
                     )
                 }
@@ -131,12 +138,6 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
     fun setKeepRunningInBackground(enabled: Boolean) {
         prefs.saveKeepRunningInBackground(enabled)
         _uiState.update { it.copy(keepRunningInBackground = enabled) }
-        syncKeepAlive(force = true)
-    }
-
-    fun setShowRunningNotification(enabled: Boolean) {
-        prefs.saveShowRunningNotification(enabled)
-        _uiState.update { it.copy(showRunningNotification = enabled) }
         syncKeepAlive(force = true)
     }
 
@@ -199,13 +200,20 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun sendText(text: String, submit: Boolean) {
-        if (text.isEmpty() && !submit) return
+    fun sendText(text: String, submit: Boolean, onResult: (Boolean) -> Unit = {}) {
+        if (text.isEmpty() && !submit) {
+            onResult(true)
+            return
+        }
         _uiState.update { it.copy(textSkipWarning = null) }
         viewModelScope.launch {
-            engine.sendText(text, submit).onFailure { err ->
-                showBanner(err.message ?: "Failed to send text", BannerTone.ERROR)
-            }
+            engine.sendText(text, submit).fold(
+                onSuccess = { onResult(true) },
+                onFailure = { err ->
+                    showBanner(err.message ?: "Failed to send text", BannerTone.ERROR)
+                    onResult(false)
+                }
+            )
         }
     }
 
@@ -227,9 +235,9 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
 
     // ── Devices & Discovery ───────────────────────────────────────────────────
 
-    fun scanDevices(prefixOverride: String? = null) {
+    fun scanDevices() {
         engine.refreshDiscovery()
-        engine.scanSubnet(prefixOverride).fold(
+        engine.scanSubnet().fold(
             onSuccess = { prefix -> showBanner("Scanning $prefix.x & mDNS…", BannerTone.INFO) },
             onFailure = { err -> showBanner(err.message ?: "Refreshing mDNS…", BannerTone.WARNING) }
         )
@@ -247,25 +255,27 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun connectDevice(deviceId: DeviceId) {
-        viewModelScope.launch {
-            engine.connect(deviceId).onFailure { err ->
-                showBanner(err.message ?: "Connect failed", BannerTone.ERROR)
-            }
-        }
-    }
-
     fun disconnectDevice(deviceId: DeviceId) {
         viewModelScope.launch { engine.disconnect(deviceId) }
     }
 
-    private fun disconnectAllConnected() {
-        val connectedIds = _uiState.value.deck.devices
-            .filter { it.status is ConnectionStatus.Connected }
+    fun reconnectActive() {
+        val activeId = engine.state.value.activeDeviceId ?: return
+        reconnectDevice(activeId)
+    }
+
+    private fun disconnectAllActive() {
+        val targetIds = engine.state.value.devices
+            .filter {
+                it.status is ConnectionStatus.Connected ||
+                    it.status is ConnectionStatus.Connecting ||
+                    it.status is ConnectionStatus.Reconnecting ||
+                    it.status is ConnectionStatus.AwaitingAuthorization
+            }
             .map { it.device.id }
-        if (connectedIds.isEmpty()) return
+        if (targetIds.isEmpty()) return
         viewModelScope.launch {
-            connectedIds.forEach { engine.disconnect(it) }
+            targetIds.forEach { engine.disconnect(it) }
         }
     }
 
@@ -299,19 +309,17 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
         customName: String?,
         protocol: DeviceProtocol?,
         pairingPortRaw: String?,
-        category: DeviceCategory? = null,
         onResult: (Result<Unit>) -> Unit
     ) {
         val pairingPort = pairingPortRaw?.trim()?.takeIf { it.isNotEmpty() }?.toIntOrNull()
         if (!pairingPortRaw.isNullOrBlank() && (pairingPort == null || pairingPort !in 1..65535)) {
-            onResult(Result.failure(IllegalArgumentException("Pairing port must be 1–65535")))
+            onResult(Result.failure(IllegalArgumentException("Enter a port between 1 and 65535")))
             return
         }
         viewModelScope.launch {
             val res = engine.addManualDevice(
                 rawEndpoint = rawEndpoint.trim(),
                 customName = customName?.trim()?.takeIf { it.isNotEmpty() },
-                category = category,
                 protocol = protocol,
                 pairingPort = pairingPort,
                 selectAndConnect = true
@@ -379,7 +387,7 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
             }
             if (port == null || port !in 1..65535) {
                 _uiState.update {
-                    it.copy(pairing = pWithError(it.pairing, "Enter a valid pairing port (1–65535)."))
+                    it.copy(pairing = pWithError(it.pairing, "Enter a port between 1 and 65535."))
                 }
                 return
             }
@@ -422,10 +430,15 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
     // ── Apps & Shortcuts ──────────────────────────────────────────────────────
 
     fun refreshInstalledApps() {
-        val active = _uiState.value.deck.activeDevice
-        val deviceId = active?.device?.id ?: return
+        loadInstalledApps(forceConnected = false)
+    }
+
+    private fun loadInstalledApps(forceConnected: Boolean) {
+        val active = engine.state.value.activeDevice ?: return
+        val deviceId = active.device.id
         val deviceChanged = _uiState.value.apps.loadedForDeviceId != deviceId
-        if (active.status !is ConnectionStatus.Connected) {
+        if (!forceConnected && active.status !is ConnectionStatus.Connected) {
+            appsLoadJob?.cancel()
             _uiState.update {
                 it.copy(
                     apps = it.apps.copy(
@@ -438,6 +451,7 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
             }
             return
         }
+        appsLoadJob?.cancel()
         _uiState.update {
             it.copy(
                 apps = it.apps.copy(
@@ -448,9 +462,10 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
                 )
             )
         }
-        viewModelScope.launch {
+        appsLoadJob = viewModelScope.launch {
             engine.listInstalledApps(deviceId).fold(
                 onSuccess = { list ->
+                    if (engine.state.value.activeDeviceId != deviceId) return@fold
                     _uiState.update {
                         it.copy(
                             apps = it.apps.copy(
@@ -463,6 +478,7 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
                     }
                 },
                 onFailure = { err ->
+                    if (engine.state.value.activeDeviceId != deviceId) return@fold
                     val msg = err.message.orEmpty()
                     val friendly = when {
                         err is UnsupportedOperationException || msg.contains("not supported", ignoreCase = true) ->
@@ -494,7 +510,9 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
     fun togglePinApp(label: String, packageName: String, activityName: String?) {
         val existing = _uiState.value.deck.shortcuts.firstOrNull {
             val t = it.target
-            t is LaunchTarget.Package && t.packageName == packageName
+            t is LaunchTarget.Package &&
+                t.packageName == packageName &&
+                (t.activityName.orEmpty() == activityName.orEmpty())
         }
         viewModelScope.launch {
             if (existing != null) {
@@ -558,7 +576,7 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
                         update = UpdateUiState(
                             checking = false,
                             available = null,
-                            statusMessage = "You're up to date (v${BuildConfig.VERSION_NAME})."
+                            statusMessage = "Up to date · v${BuildConfig.VERSION_NAME}"
                         )
                     )
                     is UpdateCheckResult.Failed -> current.copy(
@@ -577,7 +595,7 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
     private fun handleDeckEvent(event: DeckEvent) {
         when (event) {
             is DeckEvent.AuthorizationRequired -> {
-                val dev = _uiState.value.deck.devices.firstOrNull { it.device.id == event.deviceId }
+                val dev = engine.state.value.devices.firstOrNull { it.device.id == event.deviceId }
                 val name = dev?.device?.displayName ?: event.deviceId.value
                 _uiState.update { current ->
                     current.copy(
@@ -601,8 +619,9 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             is DeckEvent.DeviceConnected -> {
+                val liveDeck = engine.state.value
                 val shouldRefreshApps = _uiState.value.activeSheet == ActiveSheet.APPS &&
-                    _uiState.value.deck.activeDeviceId == event.deviceId
+                    liveDeck.activeDeviceId == event.deviceId
                 _uiState.update { current ->
                     val closePair = current.pairing?.deviceId == event.deviceId
                     current.copy(
@@ -611,9 +630,11 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
                 if (shouldRefreshApps) {
-                    refreshInstalledApps()
+                    loadInstalledApps(forceConnected = true)
                 }
-                val label = event.model ?: "Device"
+                val label = liveDeck.devices.firstOrNull { it.device.id == event.deviceId }?.device?.displayName
+                    ?: event.model
+                    ?: "Device"
                 showBanner("Connected to $label", BannerTone.SUCCESS)
             }
             is DeckEvent.ErrorOccurred -> {
@@ -629,8 +650,9 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
                 showBanner("Found ${event.foundCount} on ${event.subnetPrefix}.x", BannerTone.INFO)
             }
             is DeckEvent.TextUnsupportedCharsSkipped -> {
+                val noun = if (event.skippedCount == 1) "char" else "chars"
                 _uiState.update {
-                    it.copy(textSkipWarning = "Skipped ${event.skippedCount} non-ASCII char(s)")
+                    it.copy(textSkipWarning = "Skipped ${event.skippedCount} unsupported $noun")
                 }
             }
             is DeckEvent.DeviceDisconnected -> {
@@ -670,12 +692,11 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
         } else {
             "${connected.size} devices connected"
         }
-        val subtitle = "${DeckUiFormat.protocolBadge(activeConnected.device.endpoint.protocol)} · Keeping connection active"
-        val minimal = !snap.showRunningNotification
-        val sig = "$minimal|$title|$subtitle"
+        val subtitle = "${DeckUiFormat.protocolBadge(activeConnected.device.endpoint.protocol)} · Active"
+        val sig = "$title|$subtitle"
         if (!force && sig == lastKeepAliveSignature) return
         lastKeepAliveSignature = sig
-        KeepAliveService.sync(getApplication(), title, subtitle, minimal)
+        KeepAliveService.sync(getApplication(), title, subtitle)
     }
 
     private fun pWithError(p: PairingSheetState?, message: String): PairingSheetState? =

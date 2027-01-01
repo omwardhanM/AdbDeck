@@ -36,17 +36,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.omwardhanm.adbdeck.ui.components.connectedActionButtonShapes
 import com.adbdeck.core.model.PressMode
 import com.adbdeck.core.model.RemoteKey
+import kotlinx.coroutines.delay
+
+private val QUICK_KEYS = listOf(
+    "Del" to RemoteKey.DEL,
+    "Space" to RemoteKey.SPACE,
+    "Tab" to RemoteKey.TAB,
+    "Esc" to RemoteKey.ESCAPE,
+    "Enter" to RemoteKey.ENTER
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun KeyboardSheet(
     textSkipWarning: String?,
     onDismiss: () -> Unit,
-    onSendText: (String, Boolean) -> Unit,
+    onSendText: (String, Boolean, (Boolean) -> Unit) -> Unit,
     onSendKey: (RemoteKey, PressMode) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
@@ -55,10 +65,22 @@ fun KeyboardSheet(
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
     )
     var draft by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
 
+    fun submitDraft(submit: Boolean) {
+        if (draft.isEmpty() || sending) return
+        val toSend = draft
+        sending = true
+        onSendText(toSend, submit) { ok ->
+            sending = false
+            if (ok && draft == toSend) draft = ""
+        }
+    }
+
     LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
+        delay(120L)
+        runCatching { focusRequester.requestFocus() }
     }
 
     ModalBottomSheet(
@@ -84,12 +106,7 @@ fun KeyboardSheet(
                 shape = RoundedCornerShape(18.dp),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(
-                    onSend = {
-                        if (draft.isNotEmpty()) {
-                            onSendText(draft, true)
-                            draft = ""
-                        }
-                    }
+                    onSend = { submitDraft(submit = true) }
                 ),
                 trailingIcon = if (draft.isNotEmpty()) {
                     {
@@ -116,16 +133,16 @@ fun KeyboardSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 FilledTonalButton(
-                    onClick = { onSendText(draft, false); draft = "" },
-                    enabled = draft.isNotEmpty(),
+                    onClick = { submitDraft(submit = false) },
+                    enabled = draft.isNotEmpty() && !sending,
                     shapes = ButtonDefaults.shapes(),
                     modifier = Modifier.weight(1f).height(48.dp)
                 ) {
                     Text("Send")
                 }
                 Button(
-                    onClick = { onSendText(draft, true); draft = "" },
-                    enabled = draft.isNotEmpty(),
+                    onClick = { submitDraft(submit = true) },
+                    enabled = draft.isNotEmpty() && !sending,
                     shapes = ButtonDefaults.shapes(),
                     modifier = Modifier.weight(1.3f).height(48.dp)
                 ) {
@@ -133,25 +150,23 @@ fun KeyboardSheet(
                 }
             }
 
-            val quickKeys = listOf(
-                "Del" to RemoteKey.DEL,
-                "Space" to RemoteKey.SPACE,
-                "Tab" to RemoteKey.TAB,
-                "Esc" to RemoteKey.ESCAPE,
-                "Enter" to RemoteKey.ENTER
-            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
             ) {
-                quickKeys.forEachIndexed { idx, (label, key) ->
+                QUICK_KEYS.forEachIndexed { idx, (label, key) ->
                     FilledTonalButton(
                         onClick = { onSendKey(key, PressMode.TAP) },
-                        shapes = connectedActionButtonShapes(idx, quickKeys.lastIndex),
+                        shapes = connectedActionButtonShapes(idx, QUICK_KEYS.lastIndex),
                         contentPadding = PaddingValues(horizontal = 4.dp),
                         modifier = Modifier.weight(1f).height(40.dp)
                     ) {
-                        Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }

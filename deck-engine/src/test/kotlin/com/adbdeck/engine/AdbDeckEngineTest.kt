@@ -148,10 +148,10 @@ class AdbDeckEngineTest {
                     assertEquals(true, tvState.device.capabilities.cmdInput)
 
                     // Instant switch without reconnecting
-                    val switchStart = System.currentTimeMillis()
+                    val jioAcceptsBeforeSwitch = jio.acceptedConnections.get()
                     engine.selectDevice(d1.id, autoConnect = false).getOrThrow()
                     assertEquals(d1.id, engine.state.value.activeDeviceId)
-                    assertTrue(System.currentTimeMillis() - switchStart < 100L)
+                    assertEquals(jioAcceptsBeforeSwitch, jio.acceptedConnections.get())
 
                     val apps = engine.listInstalledApps(d1.id).getOrThrow()
                     assertEquals("com.jio.media.jiotvplus", apps.single().packageName)
@@ -268,7 +268,7 @@ class AdbDeckEngineTest {
                         assertEquals(ConnectionStatus.Disconnected, byId[d2.id]?.status)
                         assertTrue(byId[d3.id]?.status is ConnectionStatus.Connected)
 
-                        // Manual disconnect suppresses auto-reconnect
+                        // Manual disconnect suppresses auto-reconnect and onForeground warm reconnect
                         val acceptsBefore = s1.acceptedConnections.get()
                         engine.disconnect(d1.id)
                         withTimeout(2_000L) {
@@ -276,7 +276,8 @@ class AdbDeckEngineTest {
                                 delay(20L)
                             }
                         }
-                        delay(400L)
+                        engine.onForeground()
+                        delay(250L)
                         assertEquals(acceptsBefore, s1.acceptedConnections.get())
                         assertEquals(
                             ConnectionStatus.Disconnected,
@@ -370,6 +371,15 @@ class AdbDeckEngineTest {
             val statusAfterLatency = engine.state.value.devices.first { it.device.id == dev.id }.status as ConnectionStatus.Connected
             assertEquals(17L, statusAfterLatency.lastLatencyMs)
 
+            // onLatencyUpdated must never resurrect a Disconnected device.
+            cbs.onStatusChanged(dev.id, ConnectionStatus.Disconnected)
+            cbs.onLatencyUpdated(dev.id, 99L)
+            assertEquals(
+                ConnectionStatus.Disconnected,
+                engine.state.value.devices.first { it.device.id == dev.id }.status
+            )
+            cbs.onStatusChanged(dev.id, ConnectionStatus.Connected(1L, "TestTV", 5L))
+
             // onCertPinUpdated persists pin without emitting premature DeviceConnected.
             cbs.onCertPinUpdated(dev.id, "abc123", pairingPort = 6469, isTrusted = true)
             withTimeout(2_000L) {
@@ -388,14 +398,26 @@ class AdbDeckEngineTest {
             val cleared = engine.state.value.devices.first { it.device.id == dev.id }.device
             assertEquals(null, cleared.customName)
 
-            // Stale onStatusChanged after removeDevice must be ignored.
+            // updateDevice(endpoint = ...) resets live status, power, and volume.
+            cbs.onVolumeChanged(dev.id, com.adbdeck.core.model.VolumeState(25, 100, false))
+            engine.updateDevice(
+                dev.id,
+                endpoint = com.adbdeck.core.model.DeviceEndpoint("192.168.29.61", 6466, DeviceProtocol.ATV_V2)
+            )
+            val afterEndpointChange = engine.state.value.devices.first { it.device.id == dev.id }
+            assertEquals("192.168.29.61", afterEndpointChange.device.endpoint.host)
+            assertEquals(ConnectionStatus.Disconnected, afterEndpointChange.status)
+            assertEquals(null, afterEndpointChange.volume)
+
+            // Stale callbacks after removeDevice must be ignored.
             engine.removeDevice(dev.id)
             assertTrue(engine.state.value.devices.none { it.device.id == dev.id })
             cbs.onStatusChanged(dev.id, ConnectionStatus.Connected(2L, "Ghost", 1L))
+            cbs.onVolumeChanged(dev.id, com.adbdeck.core.model.VolumeState(50, 100, false))
             assertTrue(engine.state.value.devices.none { it.device.id == dev.id })
 
             // Re-adding the same endpoint must not resurrect the stale Connected status.
-            val reAdded = engine.addManualDevice("192.168.29.60:6466", selectAndConnect = false).getOrThrow()
+            val reAdded = engine.addManualDevice("192.168.29.61:6466", selectAndConnect = false).getOrThrow()
             assertEquals(
                 ConnectionStatus.Disconnected,
                 engine.state.value.devices.first { it.device.id == reAdded.id }.status

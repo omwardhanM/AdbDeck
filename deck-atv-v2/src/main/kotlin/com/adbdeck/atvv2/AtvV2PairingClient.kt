@@ -5,11 +5,13 @@ import com.adbdeck.core.model.DeckError
 import com.adbdeck.tls.TlsContexts
 import com.adbdeck.tls.TlsIdentity
 import com.adbdeck.tls.TrustMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.BufferedInputStream
 import java.io.IOException
 import java.net.ConnectException
 import java.net.InetSocketAddress
@@ -53,12 +55,14 @@ class AtvV2PairingClient(
         onCodeRequested: () -> Unit,
         onCodeRejected: (String) -> Unit = {}
     ): AtvPairingResult = withContext(ioDispatcher) {
+        if (cancelled.get()) return@withContext AtvPairingResult.Failed(DeckError.StreamClosed)
         val trustMode = TrustMode.CaptureForPairing()
         val sslContext = TlsContexts.buildClientSslContext(identity, trustMode)
         val sock = sslContext.socketFactory.createSocket() as SSLSocket
         socket = sock
         try {
             sock.connect(InetSocketAddress(host, pairingPort), config.connectTimeoutMs.toInt())
+            if (cancelled.get()) return@withContext AtvPairingResult.Failed(DeckError.StreamClosed)
             sock.soTimeout = config.handshakeTimeoutMs.toInt()
             sock.startHandshake()
 
@@ -67,7 +71,7 @@ class AtvV2PairingClient(
             val pinnedSha = trustMode.capturedSha256
                 ?: return@withContext AtvPairingResult.Failed(DeckError.PairingFailed("Failed to capture cert fingerprint"))
 
-            val input = sock.getInputStream()
+            val input = BufferedInputStream(sock.getInputStream(), 8 * 1024)
             val output = sock.getOutputStream()
 
             // Step 1: PairingRequest
@@ -136,6 +140,8 @@ class AtvV2PairingClient(
             }
 
             AtvPairingResult.Paired(pinnedCertSha256 = pinnedSha, serverName = reqAck.serverName)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: ConnectException) {
             AtvPairingResult.Failed(DeckError.ConnectionRefused(host, pairingPort))
         } catch (_: SocketTimeoutException) {
@@ -143,8 +149,8 @@ class AtvV2PairingClient(
         } catch (e: IOException) {
             if (cancelled.get()) AtvPairingResult.Failed(DeckError.StreamClosed)
             else AtvPairingResult.Failed(DeckError.Io(e.message ?: "ATV v2 pairing I/O error"))
-        } catch (t: Throwable) {
-            AtvPairingResult.Failed(DeckError.PairingFailed(t.message ?: "ATV v2 pairing error"))
+        } catch (e: Exception) {
+            AtvPairingResult.Failed(DeckError.PairingFailed(e.message ?: "ATV v2 pairing error"))
         } finally {
             closeQuietly()
         }

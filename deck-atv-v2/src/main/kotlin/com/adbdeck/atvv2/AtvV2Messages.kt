@@ -8,8 +8,6 @@ import com.adbdeck.core.model.VolumeState
 object AtvV2Messages {
     const val PROTOCOL_VERSION = 2
     const val STATUS_OK = 200
-    const val STATUS_ERROR = 400
-    const val STATUS_BAD_CONFIGURATION = 401
     const val STATUS_BAD_SECRET = 402
 
     const val ROLE_TYPE_INPUT = 1
@@ -101,17 +99,18 @@ object AtvV2Messages {
             val field = reader.fieldNumber(tag)
             val wire = reader.wireType(tag)
             when (field) {
-                1 -> version = reader.readVarint().toInt()
-                2 -> status = reader.readVarint().toInt()
-                11 -> {
+                1 -> if (wire == ProtoWriter.WIRE_VARINT) version = reader.readVarint().toInt() else reader.skipField(wire)
+                2 -> if (wire == ProtoWriter.WIRE_VARINT) status = reader.readVarint().toInt() else reader.skipField(wire)
+                11 -> if (wire == ProtoWriter.WIRE_LEN_DELIMITED) {
                     hasRequestAck = true
                     val sub = ProtoReader(reader.readBytes())
                     while (sub.hasNext()) {
                         val st = sub.readTag() ?: break
-                        if (sub.fieldNumber(st) == 1) serverName = sub.readString()
-                        else sub.skipField(sub.wireType(st))
+                        val sw = sub.wireType(st)
+                        if (sub.fieldNumber(st) == 1 && sw == ProtoWriter.WIRE_LEN_DELIMITED) serverName = sub.readString()
+                        else sub.skipField(sw)
                     }
-                }
+                } else reader.skipField(wire)
                 20 -> {
                     hasOptionAck = true
                     reader.skipField(wire)
@@ -238,14 +237,14 @@ object AtvV2Messages {
             val field = reader.fieldNumber(tag)
             val wire = reader.wireType(tag)
             when (field) {
-                1 -> events.add(parseConfigure(reader.readBytes()))
-                2 -> events.add(parseSetActive(reader.readBytes()))
-                3 -> events.add(parseError(reader.readBytes()))
-                8 -> events.add(parsePingRequest(reader.readBytes()))
-                20, 22 -> events.add(parseImeContainer(reader.readBytes(), fieldNumberOfStatus = 2))
-                21 -> events.add(parseImeBatchEdit(reader.readBytes()))
-                40 -> events.add(parseStart(reader.readBytes()))
-                50 -> events.add(parseVolume(reader.readBytes()))
+                1 -> if (wire == ProtoWriter.WIRE_LEN_DELIMITED) events.add(parseConfigure(reader.readBytes())) else reader.skipField(wire)
+                2 -> if (wire == ProtoWriter.WIRE_LEN_DELIMITED) events.add(parseSetActive(reader.readBytes())) else reader.skipField(wire)
+                3 -> if (wire == ProtoWriter.WIRE_LEN_DELIMITED) events.add(parseError(reader.readBytes())) else reader.skipField(wire)
+                8 -> if (wire == ProtoWriter.WIRE_LEN_DELIMITED) events.add(parsePingRequest(reader.readBytes())) else reader.skipField(wire)
+                20, 22 -> if (wire == ProtoWriter.WIRE_LEN_DELIMITED) events.add(parseImeContainer(reader.readBytes(), fieldNumberOfStatus = 2)) else reader.skipField(wire)
+                21 -> if (wire == ProtoWriter.WIRE_LEN_DELIMITED) events.add(parseImeBatchEdit(reader.readBytes())) else reader.skipField(wire)
+                40 -> if (wire == ProtoWriter.WIRE_LEN_DELIMITED) events.add(parseStart(reader.readBytes())) else reader.skipField(wire)
+                50 -> if (wire == ProtoWriter.WIRE_LEN_DELIMITED) events.add(parseVolume(reader.readBytes())) else reader.skipField(wire)
                 else -> reader.skipField(wire)
             }
         }

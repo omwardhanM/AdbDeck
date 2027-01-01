@@ -27,16 +27,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -109,15 +108,19 @@ fun ExpressiveDpad(
         modifier = modifier
             .size(size)
             .alpha(if (enabled) 1f else 0.45f)
-            .semantics {
+            .clearAndSetSemantics {
                 contentDescription = "Navigation D-Pad"
-                customActions = listOf(
-                    CustomAccessibilityAction("Up") { curTap(RemoteKey.DPAD_UP, PressMode.TAP); true },
-                    CustomAccessibilityAction("Down") { curTap(RemoteKey.DPAD_DOWN, PressMode.TAP); true },
-                    CustomAccessibilityAction("Left") { curTap(RemoteKey.DPAD_LEFT, PressMode.TAP); true },
-                    CustomAccessibilityAction("Right") { curTap(RemoteKey.DPAD_RIGHT, PressMode.TAP); true },
-                    CustomAccessibilityAction("OK") { curTap(RemoteKey.DPAD_CENTER, PressMode.TAP); true }
-                )
+                if (enabled) {
+                    customActions = listOf(
+                        CustomAccessibilityAction("Up") { curTap(RemoteKey.DPAD_UP, PressMode.TAP); true },
+                        CustomAccessibilityAction("Down") { curTap(RemoteKey.DPAD_DOWN, PressMode.TAP); true },
+                        CustomAccessibilityAction("Left") { curTap(RemoteKey.DPAD_LEFT, PressMode.TAP); true },
+                        CustomAccessibilityAction("Right") { curTap(RemoteKey.DPAD_RIGHT, PressMode.TAP); true },
+                        CustomAccessibilityAction("OK") { curTap(RemoteKey.DPAD_CENTER, PressMode.TAP); true }
+                    )
+                } else {
+                    disabled()
+                }
             }
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
@@ -213,50 +216,33 @@ fun ExpressiveDpad(
                     )
                 }
 
-                // Directional rounded chevrons
+                // Directional rounded chevrons (zero Path allocations per draw frame)
                 val notch = r * 0.71f
                 val wing = r * 0.088f
                 val tip = r * 0.068f
-                val stroke = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val sw = 2.8.dp.toPx()
                 fun chevronColor(key: RemoteKey) =
                     if (pressedKey == key) cs.onPrimaryContainer else cs.onSurfaceVariant
 
-                drawPath(
-                    Path().apply {
-                        moveTo(cx - wing, cy - notch + tip)
-                        lineTo(cx, cy - notch - tip * 0.6f)
-                        lineTo(cx + wing, cy - notch + tip)
-                    },
-                    color = chevronColor(RemoteKey.DPAD_UP),
-                    style = stroke
-                )
-                drawPath(
-                    Path().apply {
-                        moveTo(cx - wing, cy + notch - tip)
-                        lineTo(cx, cy + notch + tip * 0.6f)
-                        lineTo(cx + wing, cy + notch - tip)
-                    },
-                    color = chevronColor(RemoteKey.DPAD_DOWN),
-                    style = stroke
-                )
-                drawPath(
-                    Path().apply {
-                        moveTo(cx - notch + tip, cy - wing)
-                        lineTo(cx - notch - tip * 0.6f, cy)
-                        lineTo(cx - notch + tip, cy + wing)
-                    },
-                    color = chevronColor(RemoteKey.DPAD_LEFT),
-                    style = stroke
-                )
-                drawPath(
-                    Path().apply {
-                        moveTo(cx + notch - tip, cy - wing)
-                        lineTo(cx + notch + tip * 0.6f, cy)
-                        lineTo(cx + notch - tip, cy + wing)
-                    },
-                    color = chevronColor(RemoteKey.DPAD_RIGHT),
-                    style = stroke
-                )
+                val upColor = chevronColor(RemoteKey.DPAD_UP)
+                val upApex = Offset(cx, cy - notch - tip * 0.6f)
+                drawLine(upColor, Offset(cx - wing, cy - notch + tip), upApex, sw, StrokeCap.Round)
+                drawLine(upColor, upApex, Offset(cx + wing, cy - notch + tip), sw, StrokeCap.Round)
+
+                val downColor = chevronColor(RemoteKey.DPAD_DOWN)
+                val downApex = Offset(cx, cy + notch + tip * 0.6f)
+                drawLine(downColor, Offset(cx - wing, cy + notch - tip), downApex, sw, StrokeCap.Round)
+                drawLine(downColor, downApex, Offset(cx + wing, cy + notch - tip), sw, StrokeCap.Round)
+
+                val leftColor = chevronColor(RemoteKey.DPAD_LEFT)
+                val leftApex = Offset(cx - notch - tip * 0.6f, cy)
+                drawLine(leftColor, Offset(cx - notch + tip, cy - wing), leftApex, sw, StrokeCap.Round)
+                drawLine(leftColor, leftApex, Offset(cx - notch + tip, cy + wing), sw, StrokeCap.Round)
+
+                val rightColor = chevronColor(RemoteKey.DPAD_RIGHT)
+                val rightApex = Offset(cx + notch + tip * 0.6f, cy)
+                drawLine(rightColor, Offset(cx + notch - tip, cy - wing), rightApex, sw, StrokeCap.Round)
+                drawLine(rightColor, rightApex, Offset(cx + notch - tip, cy + wing), sw, StrokeCap.Round)
             }
         }
 

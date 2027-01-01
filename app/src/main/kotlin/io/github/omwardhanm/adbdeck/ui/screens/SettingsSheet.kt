@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -35,10 +36,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -70,7 +73,6 @@ fun SettingsSheet(
     onDynamicColorChange: (Boolean) -> Unit,
     onHapticsChange: (Boolean) -> Unit,
     onKeepRunningInBackgroundChange: (Boolean) -> Unit,
-    onShowRunningNotificationChange: (Boolean) -> Unit,
     onRefreshPowerState: () -> Unit,
     onCheckForUpdates: () -> Unit
 ) {
@@ -85,7 +87,7 @@ fun SettingsSheet(
     fun openUrl(url: String) {
         try {
             uriHandler.openUri(url)
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             // No browser activity available on this device.
         }
     }
@@ -143,20 +145,9 @@ fun SettingsSheet(
                     )
                     SettingSwitchRow(
                         title = "Keep running in background",
-                        subtitle = "Stay connected when switching apps (no extra permission)",
+                        subtitle = "Stay connected when switching apps",
                         checked = state.keepRunningInBackground,
                         onCheckedChange = onKeepRunningInBackgroundChange
-                    )
-                    SettingSwitchRow(
-                        title = "Running notification",
-                        subtitle = if (state.showRunningNotification) {
-                            "Show ongoing notification with Disconnect action"
-                        } else {
-                            "Minimal silent mode (no status-bar icon)"
-                        },
-                        checked = state.showRunningNotification,
-                        enabled = state.keepRunningInBackground,
-                        onCheckedChange = onShowRunningNotificationChange
                     )
                 }
             }
@@ -171,9 +162,9 @@ fun SettingsSheet(
                             FilledTonalIconButton(
                                 onClick = onRefreshPowerState,
                                 shapes = IconButtonDefaults.shapes(),
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh power state", modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh power state", modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -194,13 +185,15 @@ fun SettingsSheet(
                             dev.sdkInt?.let { DiagLine("Android API", it.toString()) }
                             DiagLine("Endpoint", "${dev.endpoint.host}:${dev.endpoint.port}")
                             DiagLine("Power", DeckUiFormat.powerLabel(active.powerState))
-                            val badges = DeckUiFormat.capabilityBadges(
-                                shellV2 = caps.shellV2,
-                                cmdInput = caps.cmdInput,
-                                multiKey = caps.multiKeyEvent,
-                                volumeFeedback = caps.supportsVolumeFeedback,
-                                nativeLongPress = caps.supportsNativeLongPress
-                            )
+                            val badges = remember(caps) {
+                                DeckUiFormat.capabilityBadges(
+                                    shellV2 = caps.shellV2,
+                                    cmdInput = caps.cmdInput,
+                                    multiKey = caps.multiKeyEvent,
+                                    volumeFeedback = caps.supportsVolumeFeedback,
+                                    nativeLongPress = caps.supportsNativeLongPress
+                                )
+                            }
                             if (badges.isNotEmpty()) {
                                 HorizontalDivider(
                                     color = cs.outlineVariant.copy(alpha = 0.5f),
@@ -219,7 +212,8 @@ fun SettingsSheet(
                                         ProtocolBadge(
                                             text = badge,
                                             containerColor = cs.tertiaryContainer,
-                                            contentColor = cs.onTertiaryContainer
+                                            contentColor = cs.onTertiaryContainer,
+                                            uppercase = false
                                         )
                                     }
                                 }
@@ -258,7 +252,7 @@ fun SettingsSheet(
                     }
 
                     Text(
-                        text = "Local Wi-Fi remote for Android TVs & STBs (ADB TCP, Android TV Remote v2, Wireless Debugging).",
+                        text = "Local Wi-Fi remote for Android TVs & STBs.",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant
                     )
@@ -274,7 +268,8 @@ fun SettingsSheet(
                                         fontWeight = FontWeight.SemiBold,
                                         textDecoration = TextDecoration.Underline
                                     )
-                                )
+                                ),
+                                linkInteractionListener = { openUrl(DEVELOPER_URL) }
                             )
                         ) {
                             append("Omwardhan Mishra")
@@ -325,7 +320,8 @@ fun SettingsSheet(
                                 }
                             }
                         }
-                    } else if (update.statusMessage != null) {
+                    }
+                    if (update.statusMessage != null) {
                         Text(
                             text = update.statusMessage,
                             style = MaterialTheme.typography.bodySmall,
@@ -403,6 +399,12 @@ private fun SettingSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
             .padding(vertical = 8.dp)
             .alpha(if (enabled) 1f else 0.5f),
         verticalAlignment = Alignment.CenterVertically
@@ -415,7 +417,7 @@ private fun SettingSwitchRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, enabled = enabled, onCheckedChange = null)
     }
 }
 
@@ -423,18 +425,23 @@ private fun SettingSwitchRow(
 private fun DiagLine(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        Spacer(modifier = Modifier.weight(1f))
         Text(
             text = value,
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
         )
     }
 }

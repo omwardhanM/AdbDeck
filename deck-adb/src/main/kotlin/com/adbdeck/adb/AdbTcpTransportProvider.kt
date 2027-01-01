@@ -94,24 +94,21 @@ class AdbTransportSession(
     @Volatile
     private var injector: KeyInjector? = null
 
-    @Volatile
-    private var connectedSinceMs = 0L
-
-    @Volatile
-    private var model: String? = null
-
     private var activeRecord: DeviceRecord? = null
     private var capabilities: DeviceCapabilities = DeviceCapabilities()
     private var connectJob: Job? = null
     private var reconnectJob: Job? = null
     private var heartbeatJob: Job? = null
     private var agentJob: Job? = null
+    private var stabilityJob: Job? = null
+    private var consecutiveRetries: Int = 0
 
     override suspend fun connect(record: DeviceRecord) {
         val token = mutex.withLock {
             manualDisconnect = false
             activeRecord = record
             if (connection?.isOpen == true) return
+            consecutiveRetries = 0
             tearDownLocked()
             generation.incrementAndGet()
         }
@@ -127,32 +124,32 @@ class AdbTransportSession(
 
     override suspend fun sendKey(input: KeyInput, mode: PressMode): Result<Unit> {
         val inj = injector ?: return Result.failure(AdbDeckException(DeckError.NotConnected(deviceId)))
-        inj.enqueueKey(input, mode)
-        return Result.success(Unit)
+        return if (inj.enqueueKey(input, mode)) Result.success(Unit)
+        else Result.failure(AdbDeckException(DeckError.NotConnected(deviceId)))
     }
 
     override suspend fun keyDown(input: KeyInput): Result<Unit> {
         val inj = injector ?: return Result.failure(AdbDeckException(DeckError.NotConnected(deviceId)))
-        inj.keyDown(input)
-        return Result.success(Unit)
+        return if (inj.keyDown(input)) Result.success(Unit)
+        else Result.failure(AdbDeckException(DeckError.NotConnected(deviceId)))
     }
 
     override suspend fun keyUp(input: KeyInput): Result<Unit> {
         val inj = injector ?: return Result.failure(AdbDeckException(DeckError.NotConnected(deviceId)))
-        inj.keyUp(input)
-        return Result.success(Unit)
+        return if (inj.keyUp(input)) Result.success(Unit)
+        else Result.failure(AdbDeckException(DeckError.NotConnected(deviceId)))
     }
 
     override suspend fun sendText(text: String, submit: Boolean): Result<Unit> {
         val inj = injector ?: return Result.failure(AdbDeckException(DeckError.NotConnected(deviceId)))
-        inj.enqueueText(text, submit)
-        return Result.success(Unit)
+        return if (inj.enqueueText(text, submit)) Result.success(Unit)
+        else Result.failure(AdbDeckException(DeckError.NotConnected(deviceId)))
     }
 
     override suspend fun launchApp(target: LaunchTarget): Result<Unit> {
         val inj = injector ?: return Result.failure(AdbDeckException(DeckError.NotConnected(deviceId)))
-        inj.enqueueLaunch(target)
-        return Result.success(Unit)
+        return if (inj.enqueueLaunch(target)) Result.success(Unit)
+        else Result.failure(AdbDeckException(DeckError.NotConnected(deviceId)))
     }
 
     override suspend fun listLaunchableApps(): Result<List<AppEntry>> {
@@ -174,165 +171,194 @@ class AdbTransportSession(
     }
 
     override suspend fun disconnect() {
-        mutex.withLock {
+        val detached = mutex.withLock {
             manualDisconnect = true
+            consecutiveRetries = 0
             tearDownLocked()
         }
+        closeSocketAsync(detached)
         callbacks.onStatusChanged(deviceId, ConnectionStatus.Disconnected)
         callbacks.onDisconnected(deviceId, manual = true, error = null)
     }
 
     override suspend fun close() {
-        mutex.withLock {
+        val detached = mutex.withLock {
             manualDisconnect = true
+            consecutiveRetries = 0
             tearDownLocked()
         }
+        closeSocketAsync(detached)
         scope.cancel()
     }
 
-    private fun startAttempt(record: DeviceRecord, retryCount: Int, token: Int) {
+    private suspend fun startAttempt(record: DeviceRecord, retryCount: Int, token: Int) {
         val status = if (retryCount == 0) ConnectionStatus.Connecting(1) else ConnectionStatus.Reconnecting(retryCount)
-        callbacks.onStatusChanged(deviceId, status)
-        connectJob = scope.launch {
-            val res = AdbConnection.connect(
-                host = record.endpoint.host,
-                port = record.endpoint.port,
-                crypto = cryptoProvider(),
-                config = config,
-                ioDispatcher = ioDispatcher,
-                clock = clock,
-                isCancelled = { generation.get() != token || manualDisconnect },
-                onSocketCreated = { s -> pendingSocket = s },
-                onAwaitingAuthorization = {
-                    if (generation.get() == token && !manualDisconnect) {
+        val launched = mutex.withLock {
+            if (generation.get() != token || manualDisconnect) return@withLock false
+            callbacks.onStatusChanged(deviceId, status)
+            connectJob = scope.launch {
+                val res = AdbConnection.connect(
+                    host = record.endpoint.host,
+                    port = record.endpoint.port,
+                    crypto = cryptoProvider(),
+                    config = config,
+                    ioDispatcher = ioDispatcher,
+                    clock = clock,
+                    isCancelled = { generation.get() != token || manualDisconnect },
+                    onSocketCreated = { s ->
+                        if (generation.get() == token && !manualDisconnect) pendingSocket = s
+                    },
+                    onAwaitingAuthorization = {
+                        if (generation.get() == token && !manualDisconnect) {
+                            callbacks.onStatusChanged(
+                                deviceId,
+                                ConnectionStatus.AwaitingAuthorization(PairingChallenge.ConfirmOnDevice)
+                            )
+                        }
+                    },
+                    tlsUpgrader = tlsUpgraderFactory?.invoke(record),
+                    onDisconnected = { err ->
+                        scope.launch { handleUnexpectedDisconnect(token, err) }
+                    }
+                )
+                if (generation.get() == token) {
+                    pendingSocket = null
+                }
+
+                when (res) {
+                    is ConnectResult.Connected -> {
+                        val conn = res.connection
+                        if (generation.get() != token || manualDisconnect) {
+                            conn.close()
+                            return@launch
+                        }
+                        val probe = AdbDeviceProbe.probe(conn, timeoutMs = config.shellTimeoutMs)
+                        val sinceMs = clock.nowMs()
+                        val inj = KeyInjector(
+                            connection = conn,
+                            capabilities = probe.capabilities,
+                            scope = scope,
+                            config = config,
+                            clock = clock,
+                            onLatencyMs = { latency ->
+                                if (generation.get() == token && !manualDisconnect) {
+                                    callbacks.onLatencyUpdated(deviceId, latency)
+                                }
+                            },
+                            onTextCharsSkipped = { count ->
+                                if (generation.get() == token && !manualDisconnect) {
+                                    callbacks.onTextCharsSkipped(deviceId, count)
+                                }
+                            },
+                            onWriteFailed = { err ->
+                                scope.launch {
+                                    conn.close()
+                                    handleUnexpectedDisconnect(token, err)
+                                }
+                            }
+                        )
+                        val attached = mutex.withLock {
+                            if (generation.get() != token || manualDisconnect) {
+                                false
+                            } else {
+                                connection = conn
+                                injector = inj
+                                capabilities = probe.capabilities
+                                activeRecord = record.copy(
+                                    model = probe.model ?: record.model,
+                                    manufacturer = probe.manufacturer ?: record.manufacturer,
+                                    brand = probe.brand ?: record.brand,
+                                    sdkInt = probe.sdkInt ?: record.sdkInt,
+                                    capabilities = probe.capabilities,
+                                    isTrusted = true
+                                )
+                                startHeartbeatLocked(conn, token)
+                                startStabilityResetLocked(token)
+                                agentJob?.cancel()
+                                agentJob = scope.launch {
+                                    if (generation.get() == token && !manualDisconnect && conn.isOpen) {
+                                        conn.startInputAgent()
+                                    }
+                                }
+                                true
+                            }
+                        }
+                        if (!attached) {
+                            inj.close()
+                            conn.close()
+                            return@launch
+                        }
+                        callbacks.onProbed(
+                            deviceId,
+                            ProbedMetadata(
+                                model = probe.model,
+                                manufacturer = probe.manufacturer,
+                                brand = probe.brand,
+                                productName = probe.productName,
+                                deviceName = probe.deviceName,
+                                sdkInt = probe.sdkInt,
+                                pinnedCertSha256 = record.pinnedCertSha256,
+                                capabilities = probe.capabilities
+                            )
+                        )
                         callbacks.onStatusChanged(
                             deviceId,
-                            ConnectionStatus.AwaitingAuthorization(PairingChallenge.ConfirmOnDevice)
+                            ConnectionStatus.Connected(sinceMs, probe.model, null)
                         )
                     }
-                },
-                tlsUpgrader = tlsUpgraderFactory?.invoke(record),
-                onDisconnected = { err ->
-                    scope.launch { handleUnexpectedDisconnect(token, err) }
-                }
-            )
-            pendingSocket = null
-
-            when (res) {
-                is ConnectResult.Connected -> {
-                    val conn = res.connection
-                    if (generation.get() != token || manualDisconnect) {
-                        conn.close()
-                        return@launch
-                    }
-                    val probe = AdbDeviceProbe.probe(conn, timeoutMs = config.shellTimeoutMs)
-                    val sinceMs = clock.nowMs()
-                    val inj = KeyInjector(
-                        connection = conn,
-                        capabilities = probe.capabilities,
-                        scope = scope,
-                        config = config,
-                        clock = clock,
-                        onLatencyMs = { latency ->
-                            if (generation.get() == token && !manualDisconnect) {
-                                callbacks.onLatencyUpdated(deviceId, latency)
-                            }
-                        },
-                        onTextCharsSkipped = { count -> callbacks.onTextCharsSkipped(deviceId, count) },
-                        onWriteFailed = { err ->
-                            scope.launch {
-                                conn.close()
-                                handleUnexpectedDisconnect(token, err)
-                            }
+                    is ConnectResult.Failed -> {
+                        if (generation.get() != token || manualDisconnect) return@launch
+                        val err = res.error
+                        if (err is DeckError.CertificateMismatch && onCertificateMismatch != null) {
+                            onCertificateMismatch.invoke(record)
+                            return@launch
                         }
-                    )
-                    val attached = mutex.withLock {
-                        if (generation.get() != token || manualDisconnect) {
-                            false
+                        val retryable = err !is DeckError.AuthRejected &&
+                            err !is DeckError.AuthPromptTimedOut &&
+                            err !is DeckError.TlsRequired &&
+                            err !is DeckError.CertificateMismatch &&
+                            err !is DeckError.StreamClosed
+                        if (config.autoReconnect && retryable && retryCount < config.maxReconnectAttempts) {
+                            mutex.withLock {
+                                if (generation.get() == token && !manualDisconnect) {
+                                    consecutiveRetries = retryCount + 1
+                                    scheduleReconnectLocked(record, retryCount + 1, err, token)
+                                }
+                            }
                         } else {
-                            connection = conn
-                            injector = inj
-                            capabilities = probe.capabilities
-                            connectedSinceMs = sinceMs
-                            model = probe.model
-                            activeRecord = record.copy(
-                                model = probe.model ?: record.model,
-                                manufacturer = probe.manufacturer ?: record.manufacturer,
-                                brand = probe.brand ?: record.brand,
-                                sdkInt = probe.sdkInt ?: record.sdkInt,
-                                capabilities = probe.capabilities,
-                                isTrusted = true
-                            )
-                            startHeartbeatLocked(conn, token)
-                            true
+                            callbacks.onStatusChanged(deviceId, ConnectionStatus.Error(err))
                         }
-                    }
-                    if (!attached) {
-                        inj.close()
-                        conn.close()
-                        return@launch
-                    }
-                    callbacks.onProbed(
-                        deviceId,
-                        ProbedMetadata(
-                            model = probe.model,
-                            manufacturer = probe.manufacturer,
-                            brand = probe.brand,
-                            productName = probe.productName,
-                            deviceName = probe.deviceName,
-                            sdkInt = probe.sdkInt,
-                            pinnedCertSha256 = record.pinnedCertSha256,
-                            capabilities = probe.capabilities
-                        )
-                    )
-                    callbacks.onStatusChanged(
-                        deviceId,
-                        ConnectionStatus.Connected(sinceMs, probe.model, null)
-                    )
-                    // Warm up the resident InputAgent DEX asynchronously for < 5ms key injection.
-                    agentJob?.cancel()
-                    agentJob = scope.launch {
-                        if (generation.get() == token && !manualDisconnect && conn.isOpen) {
-                            conn.startInputAgent()
-                        }
-                    }
-                }
-                is ConnectResult.Failed -> {
-                    if (generation.get() != token || manualDisconnect) return@launch
-                    val err = res.error
-                    if (err is DeckError.CertificateMismatch && onCertificateMismatch != null) {
-                        onCertificateMismatch.invoke(record)
-                        return@launch
-                    }
-                    val retryable = err !is DeckError.AuthRejected &&
-                        err !is DeckError.AuthPromptTimedOut &&
-                        err !is DeckError.TlsRequired &&
-                        err !is DeckError.CertificateMismatch &&
-                        err !is DeckError.StreamClosed
-                    if (config.autoReconnect && retryable && retryCount < config.maxReconnectAttempts) {
-                        scheduleReconnect(record, retryCount + 1, err, token)
-                    } else {
-                        callbacks.onStatusChanged(deviceId, ConnectionStatus.Error(err))
                     }
                 }
             }
+            true
         }
+        if (!launched) return
     }
 
     private suspend fun handleUnexpectedDisconnect(token: Int, error: DeckError?) {
-        val record = mutex.withLock {
-            if (generation.get() != token || manualDisconnect) return
+        var nextRetry = 0
+        var newToken = 0
+        mutex.withLock {
+            if (generation.get() != token || manualDisconnect || connection == null) return
+            stabilityJob?.cancel()
+            stabilityJob = null
             heartbeatJob?.cancel()
             heartbeatJob = null
+            agentJob?.cancel()
+            agentJob = null
             injector?.close()
             injector = null
             connection = null
-            activeRecord
-        } ?: return
+            newToken = generation.incrementAndGet()
+            val rec = activeRecord ?: return
+            if (config.autoReconnect && consecutiveRetries < config.maxReconnectAttempts) {
+                nextRetry = ++consecutiveRetries
+                scheduleReconnectLocked(rec, nextRetry, error, newToken)
+            }
+        }
         callbacks.onDisconnected(deviceId, manual = false, error = error)
-        if (config.autoReconnect && config.maxReconnectAttempts > 0) {
-            scheduleReconnect(record, retryCount = 1, lastError = error, token = token)
-        } else {
+        if (nextRetry == 0) {
             callbacks.onStatusChanged(
                 deviceId,
                 if (error != null) ConnectionStatus.Error(error) else ConnectionStatus.Disconnected
@@ -340,17 +366,27 @@ class AdbTransportSession(
         }
     }
 
-    private fun scheduleReconnect(record: DeviceRecord, retryCount: Int, lastError: DeckError?, token: Int) {
-        val delayMs = config.reconnectBaseDelayMs * (1L shl (retryCount - 1).coerceAtMost(4))
+    private fun scheduleReconnectLocked(record: DeviceRecord, retryCount: Int, lastError: DeckError?, token: Int) {
+        val delayMs = config.reconnectBaseDelayMs * (1L shl (retryCount - 1).coerceIn(0, 4))
         callbacks.onStatusChanged(deviceId, ConnectionStatus.Reconnecting(retryCount, lastError))
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
             delay(delayMs)
-            val newToken = mutex.withLock {
-                if (generation.get() != token || manualDisconnect) return@withLock null
-                generation.incrementAndGet()
-            } ?: return@launch
-            startAttempt(record, retryCount, newToken)
+            val valid = mutex.withLock { generation.get() == token && !manualDisconnect }
+            if (!valid) return@launch
+            startAttempt(record, retryCount, token)
+        }
+    }
+
+    private fun startStabilityResetLocked(token: Int) {
+        stabilityJob?.cancel()
+        stabilityJob = scope.launch {
+            delay(STABILITY_WINDOW_MS)
+            mutex.withLock {
+                if (generation.get() == token && !manualDisconnect && connection?.isOpen == true) {
+                    consecutiveRetries = 0
+                }
+            }
         }
     }
 
@@ -365,7 +401,7 @@ class AdbTransportSession(
                     val alive = conn.ping()
                     if (!alive) {
                         conn.close()
-                        handleUnexpectedDisconnect(token, DeckError.Timeout("heartbeat ping", 4_000L))
+                        handleUnexpectedDisconnect(token, DeckError.Timeout("heartbeat ping", DEFAULT_PING_TIMEOUT_MS))
                         break
                     }
                 }
@@ -373,8 +409,10 @@ class AdbTransportSession(
         }
     }
 
-    private fun tearDownLocked() {
+    private fun tearDownLocked(): Socket? {
         generation.incrementAndGet()
+        stabilityJob?.cancel()
+        stabilityJob = null
         heartbeatJob?.cancel()
         heartbeatJob = null
         agentJob?.cancel()
@@ -383,14 +421,27 @@ class AdbTransportSession(
         reconnectJob = null
         connectJob?.cancel()
         connectJob = null
-        try {
-            pendingSocket?.close()
-        } catch (_: Exception) {
-        }
+        val sock = pendingSocket
         pendingSocket = null
         injector?.close()
         injector = null
         connection?.close()
         connection = null
+        return sock
+    }
+
+    private fun closeSocketAsync(socket: Socket?) {
+        if (socket == null) return
+        CoroutineScope(ioDispatcher).launch {
+            try {
+                socket.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private companion object {
+        const val STABILITY_WINDOW_MS = 15_000L
+        const val DEFAULT_PING_TIMEOUT_MS = 4_000L
     }
 }

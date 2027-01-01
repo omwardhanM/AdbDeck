@@ -20,13 +20,16 @@ object DerEncoder {
     private const val TAG_SET = 0x31
 
     fun sequence(vararg elements: ByteArray): ByteArray = tlv(TAG_SEQUENCE, concat(*elements))
-    fun sequence(elements: List<ByteArray>): ByteArray = tlv(TAG_SEQUENCE, concat(*elements.toTypedArray()))
     fun set(vararg elements: ByteArray): ByteArray = tlv(TAG_SET, concat(*elements))
-    fun explicitTag(tagNumber: Int, content: ByteArray): ByteArray = tlv(0xA0 or tagNumber, content)
+    fun explicitTag(tagNumber: Int, content: ByteArray): ByteArray {
+        require(tagNumber in 0..30) { "DER explicit tag number must be in 0..30, got $tagNumber" }
+        return tlv(0xA0 or tagNumber, content)
+    }
     fun boolean(value: Boolean): ByteArray = tlv(TAG_BOOLEAN, byteArrayOf(if (value) 0xFF.toByte() else 0x00))
     fun integer(value: BigInteger): ByteArray = tlv(TAG_INTEGER, value.toByteArray())
     fun integer(value: Long): ByteArray = integer(BigInteger.valueOf(value))
     fun bitString(bytes: ByteArray, unusedBits: Int = 0): ByteArray {
+        require(unusedBits in 0..7) { "DER bitString unusedBits must be in 0..7, got $unusedBits" }
         val body = ByteArray(bytes.size + 1)
         body[0] = unusedBits.toByte()
         System.arraycopy(bytes, 0, body, 1, bytes.size)
@@ -40,6 +43,9 @@ object DerEncoder {
     fun oid(dotted: String): ByteArray {
         val arcs = dotted.split('.').map { it.toLong() }
         require(arcs.size >= 2) { "OID must have at least 2 arcs" }
+        require(arcs[0] in 0L..2L) { "OID first arc must be in 0..2, got ${arcs[0]}" }
+        require(arcs[1] >= 0L && (arcs[0] == 2L || arcs[1] < 40L)) { "Invalid OID second arc: ${arcs[1]}" }
+        require(arcs.all { it >= 0L }) { "OID arcs must be non-negative" }
         val out = ByteArrayOutputStream()
         writeBase128(out, arcs[0] * 40 + arcs[1])
         for (i in 2 until arcs.size) {

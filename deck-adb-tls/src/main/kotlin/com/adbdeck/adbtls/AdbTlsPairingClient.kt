@@ -6,9 +6,11 @@ import com.adbdeck.core.model.DeckError
 import com.adbdeck.core.validation.EndpointParser
 import com.adbdeck.tls.TlsIdentity
 import com.adbdeck.tls.TrustMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
 import java.io.IOException
 import java.net.ConnectException
 import java.net.InetSocketAddress
@@ -72,8 +74,8 @@ class AdbTlsPairingClient(
         pairingPort: Int,
         pinCode: String
     ): AdbTlsPairingResult = withContext(ioDispatcher) {
-        cancelled.set(false)
-        val cleanPin = EndpointParser.sanitizePinCode(pinCode, length = 6)
+        if (cancelled.get()) return@withContext AdbTlsPairingResult.Failed(DeckError.StreamClosed)
+        val cleanPin = pinCode.trim().replace("-", "").replace(" ", "")
         if (!EndpointParser.isValidPinCode(cleanPin, length = 6)) {
             return@withContext AdbTlsPairingResult.Rejected("Enter the 6-digit numeric pairing code.")
         }
@@ -100,7 +102,7 @@ class AdbTlsPairingClient(
             )
             val password = cleanPin.toByteArray(Charsets.UTF_8) + keyMaterial
 
-            val input = sock.getInputStream()
+            val input = BufferedInputStream(sock.getInputStream(), 8 * 1024)
             val output = sock.getOutputStream()
 
             // Step 1: SPAKE2 exchange
@@ -147,9 +149,16 @@ class AdbTlsPairingClient(
                 )
             }
             val decrypted = cipher.decrypt(peerInfoPkt.payload)
-            val (_, guid) = AdbPairingWire.decodePeerInfo(decrypted)
+            val (peerType, guid) = AdbPairingWire.decodePeerInfo(decrypted)
+            if (peerType != AdbPairingWire.PEER_INFO_TYPE_DEVICE_GUID) {
+                return@withContext AdbTlsPairingResult.Failed(
+                    DeckError.ProtocolError("Unexpected PeerInfo type: $peerType")
+                )
+            }
 
             AdbTlsPairingResult.Paired(pinnedCertSha256 = pinnedSha, deviceGuid = guid.ifBlank { null })
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: AEADBadTagException) {
             AdbTlsPairingResult.Rejected("Incorrect 6-digit pairing code.")
         } catch (_: ConnectException) {
@@ -159,8 +168,8 @@ class AdbTlsPairingClient(
         } catch (e: IOException) {
             if (cancelled.get()) AdbTlsPairingResult.Failed(DeckError.StreamClosed)
             else AdbTlsPairingResult.Failed(DeckError.Io(e.message ?: "ADB TLS pairing I/O error"))
-        } catch (t: Throwable) {
-            AdbTlsPairingResult.Failed(DeckError.PairingFailed(t.message ?: "ADB TLS pairing error"))
+        } catch (e: Exception) {
+            AdbTlsPairingResult.Failed(DeckError.PairingFailed(e.message ?: "ADB TLS pairing error"))
         } finally {
             closeQuietly()
         }

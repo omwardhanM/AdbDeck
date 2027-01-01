@@ -4,13 +4,16 @@ import com.adbdeck.core.model.DeckConfig
 import com.adbdeck.core.model.DeckError
 import com.adbdeck.core.ports.Clock
 import com.adbdeck.core.ports.SystemClock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -90,6 +93,7 @@ class AdbConnection private constructor(
     private val agentPingDeferred = AtomicReference<CompletableDeferred<Boolean>?>(null)
 
     private var readerJob: Job? = null
+    private val controlChannel = Channel<Triple<Int, Int, Int>>(capacity = 128)
 
     val isOpen: Boolean
         get() = !closed.get() && socket.isConnected && !socket.isClosed
@@ -167,6 +171,12 @@ class AdbConnection private constructor(
     }
 
     private fun startReader() {
+        scope.launch {
+            for ((cmd, arg0, arg1) in controlChannel) {
+                if (closed.get()) break
+                writePacketSafe(cmd, arg0, arg1)
+            }
+        }
         readerJob = scope.launch {
             val headerScratch = ByteArray(AdbProtocol.HEADER_SIZE)
             var terminalError: DeckError? = null
@@ -180,7 +190,12 @@ class AdbConnection private constructor(
                             val stream = streams[localId]
                             if (stream != null) {
                                 if (stream.remoteId == 0) {
-                                    stream.markOpened(packet.arg0)
+                                    if (packet.arg0 == 0) {
+                                        streams.remove(localId)
+                                        stream.markClosed()
+                                    } else {
+                                        stream.markOpened(packet.arg0)
+                                    }
                                 } else {
                                     stream.markWriteOkay()
                                 }
@@ -193,10 +208,10 @@ class AdbConnection private constructor(
                                 val remoteId = stream.remoteId
                                 stream.onData?.invoke(packet.payload)
                                 if (remoteId != 0) {
-                                    writePacketSafe(AdbProtocol.A_OKAY, localId, remoteId)
+                                    controlChannel.trySend(Triple(AdbProtocol.A_OKAY, localId, remoteId))
                                 }
                             } else if (packet.arg0 != 0) {
-                                writePacketSafe(AdbProtocol.A_CLSE, localId, packet.arg0)
+                                controlChannel.trySend(Triple(AdbProtocol.A_CLSE, localId, packet.arg0))
                             }
                         }
                         AdbProtocol.A_CLSE -> {
@@ -206,7 +221,9 @@ class AdbConnection private constructor(
                                 val peerId = stream.remoteId
                                 try {
                                     if (peerId != 0 && !stream.isClosed && !closed.get()) {
-                                        writePacketSafe(AdbProtocol.A_CLSE, localId, peerId)
+                                        withTimeoutOrNull(CONTROL_CLOSE_TIMEOUT_MS) {
+                                            writePacketSafe(AdbProtocol.A_CLSE, localId, peerId)
+                                        }
                                     }
                                 } finally {
                                     stream.markClosed()
@@ -224,16 +241,19 @@ class AdbConnection private constructor(
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: IOException) {
                 if (!closed.get()) {
                     terminalError = DeckError.Io(e.message ?: "ADB connection closed")
                 }
-            } catch (t: Throwable) {
+            } catch (e: Exception) {
                 if (!closed.get()) {
-                    terminalError = DeckError.ProtocolError(t.message ?: "Reader failure")
+                    terminalError = DeckError.ProtocolError(e.message ?: "Reader failure")
                 }
             } finally {
                 val wasAlreadyClosed = closed.getAndSet(true)
+                controlChannel.close()
                 failAllStreams()
                 closeSocketQuietly()
                 if (!wasAlreadyClosed && disconnectNotified.compareAndSet(false, true)) {
@@ -319,7 +339,11 @@ class AdbConnection private constructor(
             localId = localId,
             onData = { chunk ->
                 synchronized(lineBuf) {
-                    lineBuf.append(chunk.toString(Charsets.UTF_8))
+                    if (lineBuf.length + chunk.size > MAX_AGENT_LINE_CHARS) {
+                        lineBuf.setLength(0)
+                        return@synchronized
+                    }
+                    lineBuf.append(chunk.toString(Charsets.ISO_8859_1))
                     while (true) {
                         val nl = lineBuf.indexOf('\n')
                         if (nl < 0) break
@@ -367,9 +391,24 @@ class AdbConnection private constructor(
                 closeStream(stream)
                 return false
             }
-            agentStream = stream
-            agentReady = true
+            val attached = synchronized(stream.lock) {
+                if (stream.isClosed || !isOpen) {
+                    false
+                } else {
+                    agentStream = stream
+                    agentReady = true
+                    true
+                }
+            }
+            if (!attached) {
+                closeStream(stream)
+                return false
+            }
             true
+        } catch (e: CancellationException) {
+            agentReadyDeferred.compareAndSet(ready, null)
+            closeStream(stream)
+            throw e
         } catch (_: Exception) {
             agentReadyDeferred.compareAndSet(ready, null)
             closeStream(stream)
@@ -459,7 +498,7 @@ class AdbConnection private constructor(
             if (!opened || stream.remoteId == 0) {
                 return Result.failure(
                     AdbDeckException(
-                        if (!isOpen) DeckError.StreamClosed
+                        if (!isOpen || stream.isClosed) DeckError.StreamClosed
                         else DeckError.Timeout("open shell stream", timeoutMs)
                     )
                 )
@@ -525,6 +564,9 @@ class AdbConnection private constructor(
             }
             keyStream = stream
             stream
+        } catch (e: CancellationException) {
+            closeStream(stream)
+            throw e
         } catch (_: Exception) {
             closeStream(stream)
             null
@@ -562,7 +604,9 @@ class AdbConnection private constructor(
         streams.remove(stream.localId)
         val peerId = stream.markClosed()
         if (peerId != 0 && !closed.get()) {
-            writePacketSafe(AdbProtocol.A_CLSE, stream.localId, peerId)
+            withContext(NonCancellable) {
+                writePacketSafe(AdbProtocol.A_CLSE, stream.localId, peerId)
+            }
         }
     }
 
@@ -612,27 +656,30 @@ class AdbConnection private constructor(
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         disconnectNotified.set(true)
-        // Best-effort serialized A_CLSE notification without blocking if an I/O write is stalled.
+        controlChannel.close()
         val activeStreams = ArrayList(streams.values)
-        if (activeStreams.isNotEmpty() && !socket.isClosed && writeMutex.tryLock()) {
-            try {
-                for (stream in activeStreams) {
-                    val peerId = stream.remoteId
-                    if (peerId != 0) {
-                        AdbProtocol.fillHeader(headerWriteScratch, AdbProtocol.A_CLSE, stream.localId, peerId, EMPTY_BYTES)
-                        output.write(headerWriteScratch, 0, AdbProtocol.HEADER_SIZE)
-                    }
-                }
-                output.flush()
-            } catch (_: IOException) {
-            } finally {
-                writeMutex.unlock()
-            }
-        }
         failAllStreams()
-        closeSocketQuietly()
         readerJob?.cancel()
         scope.cancel()
+        // Dispatch blocking socket flush/close onto ioDispatcher so callers on Main never stall.
+        CoroutineScope(ioDispatcher).launch {
+            if (activeStreams.isNotEmpty() && !socket.isClosed && writeMutex.tryLock()) {
+                try {
+                    for (stream in activeStreams) {
+                        val peerId = stream.remoteId
+                        if (peerId != 0) {
+                            AdbProtocol.fillHeader(headerWriteScratch, AdbProtocol.A_CLSE, stream.localId, peerId, EMPTY_BYTES)
+                            output.write(headerWriteScratch, 0, AdbProtocol.HEADER_SIZE)
+                        }
+                    }
+                    output.flush()
+                } catch (_: IOException) {
+                } finally {
+                    writeMutex.unlock()
+                }
+            }
+            closeSocketQuietly()
+        }
     }
 
     private fun closeSocketQuietly() {
@@ -653,10 +700,15 @@ class AdbConnection private constructor(
         private const val BUNDLED_AGENT_RESOURCE = "adbdeck/input-agent.bin"
         private const val DEFAULT_MAX_STDOUT_BYTES = 512 * 1024
         private const val DEFAULT_MAX_STDERR_BYTES = 64 * 1024
+        private const val MAX_AGENT_LINE_CHARS = 64 * 1024
+        private const val CONTROL_CLOSE_TIMEOUT_MS = 1_000L
+        private const val A_STLS_VERSION = 0x01000000
         private val EMPTY_BYTES = ByteArray(0)
-
-        fun loadBundledInputAgentDex(): ByteArray? =
+        private val cachedAgentDex: ByteArray? by lazy {
             AdbConnection::class.java.classLoader?.getResourceAsStream(BUNDLED_AGENT_RESOURCE)?.use { it.readBytes() }
+        }
+
+        fun loadBundledInputAgentDex(): ByteArray? = cachedAgentDex
 
         suspend fun connect(
             host: String,
@@ -710,7 +762,7 @@ class AdbConnection private constructor(
                                 closeQuietly(activeSocket)
                                 return@withContext ConnectResult.Failed(DeckError.TlsRequired(host, port))
                             }
-                            sendSync(AdbProtocol.A_STLS, 0x01000000, 0)
+                            sendSync(AdbProtocol.A_STLS, A_STLS_VERSION, 0)
                             val upgraded = tlsUpgrader(activeSocket)
                             activeSocket = upgraded
                             onSocketCreated(upgraded)
@@ -792,14 +844,20 @@ class AdbConnection private constructor(
                     DeckError.Timeout("ADB connect/handshake", config.handshakeTimeoutMs)
                 }
                 ConnectResult.Failed(err)
+            } catch (e: CancellationException) {
+                closeQuietly(activeSocket)
+                throw e
+            } catch (e: AdbDeckException) {
+                closeQuietly(activeSocket)
+                ConnectResult.Failed(e.error)
             } catch (e: IOException) {
                 closeQuietly(activeSocket)
                 val err = if (isCancelled()) DeckError.StreamClosed
                 else DeckError.Io(e.message ?: "ADB connection failed")
                 ConnectResult.Failed(err)
-            } catch (t: Throwable) {
+            } catch (e: Exception) {
                 closeQuietly(activeSocket)
-                ConnectResult.Failed(DeckError.ProtocolError(t.message ?: "Handshake failure"))
+                ConnectResult.Failed(DeckError.ProtocolError(e.message ?: "Handshake failure"))
             }
         }
 

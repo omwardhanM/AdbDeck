@@ -9,7 +9,13 @@ import com.adbdeck.core.model.DeviceRecord
 import com.adbdeck.core.model.DiscoveredEndpoint
 import com.adbdeck.core.model.DiscoverySource
 import com.adbdeck.core.model.PowerState
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -270,5 +276,85 @@ class DiscoveryTest {
 
         val tlsOut = result.nearby.first { it.host == "192.168.29.209" }
         assertEquals("ADB Device", tlsOut.displayName)
+    }
+
+    @Test
+    fun subnetScanner_rejectsInvalidConfigurationAndPrefix() {
+        var threw = false
+        try {
+            SubnetScanner(concurrency = 0)
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue(threw)
+
+        threw = false
+        try {
+            SubnetScanner(timeoutMs = 0)
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue(threw)
+
+        threw = false
+        try {
+            runBlocking {
+                SubnetScanner().scan("not-a-subnet")
+            }
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue(threw)
+    }
+
+    @Test
+    fun discoveryCoordinator_scanTokenAndStopClearStaleProbedEndpoints() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val firstScanStarted = CompletableDeferred<Unit>()
+        val scanCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val scanner = SubnetScanner(
+            concurrency = 1,
+            timeoutMs = 50,
+            probe = PortProbe { host, port, _ ->
+                if (scanCalls.getAndIncrement() == 0) {
+                    firstScanStarted.complete(Unit)
+                    runBlocking { gate.await() }
+                }
+                port == 5555 && host == "192.168.29.10"
+            }
+        )
+        val dummyProvider = object : com.adbdeck.core.ports.DiscoveryProvider {
+            override val endpoints: StateFlow<List<DiscoveredEndpoint>> = MutableStateFlow(emptyList())
+            override fun start() = Unit
+            override fun stop() = Unit
+            override fun restart() = Unit
+        }
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default + kotlinx.coroutines.SupervisorJob())
+        val coordinator = DiscoveryCoordinator(listOf(dummyProvider), scanner, scope)
+        try {
+            var completedCount = -1
+            coordinator.start()
+            coordinator.startSubnetScan("192.168.29", onCompleted = { _, count -> completedCount = count })
+            withTimeout(2_000L) { firstScanStarted.await() }
+            // Stop invalidates the in-flight scanToken and clears probedEndpoints.
+            coordinator.stop()
+            gate.complete(Unit)
+            delay(60L)
+            assertFalse(coordinator.scanState.value.isScanning)
+            assertTrue(coordinator.endpoints.value.isEmpty())
+            assertEquals(-1, completedCount)
+
+            // Fresh scan completes cleanly and reports found count.
+            val done = CompletableDeferred<Int>()
+            coordinator.startSubnetScan("192.168.29", onCompleted = { _, count -> done.complete(count) })
+            val count = withTimeout(3_000L) { done.await() }
+            assertEquals(1, count)
+            assertEquals(1, coordinator.endpoints.value.size)
+            coordinator.cancelScan()
+            assertFalse(coordinator.scanState.value.isScanning)
+        } finally {
+            coordinator.stop()
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancelAndJoin()
+        }
     }
 }

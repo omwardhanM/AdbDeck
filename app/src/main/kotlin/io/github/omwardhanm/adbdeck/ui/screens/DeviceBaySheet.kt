@@ -41,6 +41,7 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -95,6 +96,8 @@ fun DeviceBaySheet(
     val scrollState = rememberScrollState()
 
     var showAddForm by remember { mutableStateOf(state.deck.devices.isEmpty()) }
+    var userToggledAddForm by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) }
     var endpointInput by remember { mutableStateOf("") }
     var nameInput by remember { mutableStateOf("") }
     var pairingPortInput by remember { mutableStateOf("") }
@@ -105,8 +108,8 @@ fun DeviceBaySheet(
     var renameDraft by remember { mutableStateOf("") }
     var removeTarget by remember { mutableStateOf<DeviceState?>(null) }
 
-    LaunchedEffect(showAddForm) {
-        if (showAddForm) {
+    LaunchedEffect(showAddForm, userToggledAddForm) {
+        if (showAddForm && userToggledAddForm) {
             scrollState.animateScrollTo(scrollState.maxValue)
         }
     }
@@ -173,38 +176,42 @@ fun DeviceBaySheet(
                 SheetSectionHeader("SAVED")
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     state.deck.devices.forEach { devState ->
-                        SavedDeviceCard(
-                            devState = devState,
-                            onSelect = {
-                                when {
-                                    devState.status is ConnectionStatus.AwaitingAuthorization -> {
-                                        onOpenPairing(devState.device.id)
+                        key(devState.device.id) {
+                            SavedDeviceCard(
+                                devState = devState,
+                                onSelect = {
+                                    when {
+                                        devState.status is ConnectionStatus.AwaitingAuthorization -> {
+                                            onOpenPairing(devState.device.id)
+                                        }
+                                        devState.isActive &&
+                                            devState.status !is ConnectionStatus.Connected &&
+                                            devState.status !is ConnectionStatus.Connecting &&
+                                            devState.status !is ConnectionStatus.Reconnecting -> {
+                                            onReconnectDevice(devState.device.id)
+                                        }
+                                        else -> {
+                                            onSelectDevice(devState.device.id)
+                                            onDismiss()
+                                        }
                                     }
-                                    devState.isActive &&
-                                        devState.status !is ConnectionStatus.Connected &&
-                                        devState.status !is ConnectionStatus.Connecting &&
-                                        devState.status !is ConnectionStatus.Reconnecting -> {
-                                        onReconnectDevice(devState.device.id)
+                                },
+                                onToggleConnect = {
+                                    when (devState.status) {
+                                        is ConnectionStatus.Connected,
+                                        is ConnectionStatus.Connecting,
+                                        is ConnectionStatus.Reconnecting -> onDisconnectDevice(devState.device.id)
+                                        is ConnectionStatus.AwaitingAuthorization -> onOpenPairing(devState.device.id)
+                                        else -> onReconnectDevice(devState.device.id)
                                     }
-                                    else -> {
-                                        onSelectDevice(devState.device.id)
-                                        onDismiss()
-                                    }
-                                }
-                            },
-                            onToggleConnect = {
-                                if (devState.status is ConnectionStatus.Connected) {
-                                    onDisconnectDevice(devState.device.id)
-                                } else {
-                                    onReconnectDevice(devState.device.id)
-                                }
-                            },
-                            onRename = {
-                                renameDraft = devState.device.customName ?: devState.device.friendlyName
-                                renameTarget = devState
-                            },
-                            onRemove = { removeTarget = devState }
-                        )
+                                },
+                                onRename = {
+                                    renameDraft = devState.device.customName ?: devState.device.friendlyName
+                                    renameTarget = devState
+                                },
+                                onRemove = { removeTarget = devState }
+                            )
+                        }
                     }
                 }
             }
@@ -213,36 +220,38 @@ fun DeviceBaySheet(
                 SheetSectionHeader("NEARBY")
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     state.deck.nearby.forEach { ep ->
-                        Surface(
-                            onClick = { onAdoptDiscovered(ep) },
-                            shape = RoundedCornerShape(20.dp),
-                            color = cs.surfaceContainer,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        key(DeckUiFormat.nearbyKey(ep)) {
+                            Surface(
+                                onClick = { onAdoptDiscovered(ep) },
+                                shape = RoundedCornerShape(20.dp),
+                                color = cs.surfaceContainer,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                StatusDot(color = Color(0xFFF2A93B), size = 8.dp)
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = ep.displayName,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = buildString {
-                                            append("${ep.host}:${ep.port}")
-                                            ep.pairingPort?.let { append(" · pair:$it") }
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = cs.onSurfaceVariant
-                                    )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    StatusDot(color = Color(0xFFF2A93B), size = 8.dp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = ep.displayName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = buildString {
+                                                append("${ep.host}:${ep.port}")
+                                                ep.pairingPort?.let { append(" · pair:$it") }
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.onSurfaceVariant
+                                        )
+                                    }
+                                    ProtocolBadge(text = DeckUiFormat.protocolBadge(ep.protocol))
+                                    Icon(Icons.Rounded.Add, contentDescription = "Add", tint = cs.primary)
                                 }
-                                ProtocolBadge(text = DeckUiFormat.protocolBadge(ep.protocol))
-                                Icon(Icons.Rounded.Add, contentDescription = "Add", tint = cs.primary)
                             }
                         }
                     }
@@ -254,7 +263,7 @@ fun DeviceBaySheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "No TVs or STBs discovered yet. Tap Scan for port 5555 or add manually by IP below.",
+                        text = "No devices found. Tap Scan or add by IP below.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = cs.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp)
@@ -264,7 +273,10 @@ fun DeviceBaySheet(
 
             // Manual Add Toggle & Form (uses parent animateContentSize for zero jank)
             FilledTonalButton(
-                onClick = { showAddForm = !showAddForm },
+                onClick = {
+                    userToggledAddForm = true
+                    showAddForm = !showAddForm
+                },
                 shapes = ButtonDefaults.shapes(),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -290,7 +302,13 @@ fun DeviceBaySheet(
                             options = ProtocolChoice.entries,
                             selected = protocolChoice,
                             labelOf = { it.label },
-                            onSelect = { protocolChoice = it; addError = null },
+                            onSelect = {
+                                protocolChoice = it
+                                addError = null
+                                if (it != ProtocolChoice.TLS && it != ProtocolChoice.ATV) {
+                                    pairingPortInput = ""
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
@@ -315,7 +333,7 @@ fun DeviceBaySheet(
                         OutlinedTextField(
                             value = nameInput,
                             onValueChange = { nameInput = it },
-                            label = { Text("Friendly name (optional)") },
+                            label = { Text("Name") },
                             singleLine = true,
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -324,9 +342,10 @@ fun DeviceBaySheet(
                             OutlinedTextField(
                                 value = pairingPortInput,
                                 onValueChange = { pairingPortInput = it.filter(Char::isDigit).take(5); addError = null },
-                                label = {
-                                    Text(if (protocolChoice == ProtocolChoice.ATV) "Pairing port (default 6467)" else "Wireless pairing port")
-                                },
+                                label = { Text("Pairing port") },
+                                placeholder = if (protocolChoice == ProtocolChoice.ATV) {
+                                    { Text("6467", fontFamily = FontFamily.Monospace) }
+                                } else null,
                                 singleLine = true,
                                 shape = RoundedCornerShape(16.dp),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -342,19 +361,28 @@ fun DeviceBaySheet(
                         }
                         Button(
                             onClick = {
+                                if (adding) return@Button
+                                adding = true
+                                val effectivePairingPort = if (protocolChoice == ProtocolChoice.TLS || protocolChoice == ProtocolChoice.ATV) {
+                                    pairingPortInput
+                                } else {
+                                    ""
+                                }
                                 onAddManualDevice(
                                     endpointInput,
                                     nameInput,
                                     protocolChoice.protocol,
-                                    pairingPortInput
+                                    effectivePairingPort
                                 ) { res ->
+                                    adding = false
                                     res.onFailure { addError = it.message ?: "Invalid endpoint" }
                                 }
                             },
+                            enabled = !adding,
                             shapes = ButtonDefaults.shapes(),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Add & Connect")
+                            Text(if (adding) "Adding…" else "Add & Connect")
                         }
                     }
                 }
@@ -394,7 +422,7 @@ fun DeviceBaySheet(
             onDismissRequest = { removeTarget = null },
             title = { Text("Remove ${target.device.displayName}?") },
             text = {
-                Text("This removes the saved device from AdbDeck. You can discover or add it again anytime.")
+                Text("Remove this saved device? You can add it again anytime.")
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -483,23 +511,36 @@ private fun SavedDeviceCard(
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (isConnected) {
-                    OutlinedButton(
-                        onClick = onToggleConnect,
-                        shapes = ButtonDefaults.shapes(),
-                        border = BorderStroke(1.dp, if (devState.isActive) cs.outline else cs.outlineVariant),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = if (devState.isActive) cs.onSecondaryContainer else cs.onSurface
-                        )
-                    ) {
-                        Text("Disconnect")
+                when (status) {
+                    is ConnectionStatus.Connected,
+                    is ConnectionStatus.Connecting,
+                    is ConnectionStatus.Reconnecting -> {
+                        OutlinedButton(
+                            onClick = onToggleConnect,
+                            shapes = ButtonDefaults.shapes(),
+                            border = BorderStroke(1.dp, if (devState.isActive) cs.outline else cs.outlineVariant),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = if (devState.isActive) cs.onSecondaryContainer else cs.onSurface
+                            )
+                        ) {
+                            Text(if (isConnected) "Disconnect" else "Cancel")
+                        }
                     }
-                } else {
-                    Button(
-                        onClick = onToggleConnect,
-                        shapes = ButtonDefaults.shapes()
-                    ) {
-                        Text("Reconnect")
+                    is ConnectionStatus.AwaitingAuthorization -> {
+                        Button(
+                            onClick = onToggleConnect,
+                            shapes = ButtonDefaults.shapes()
+                        ) {
+                            Text("Pair")
+                        }
+                    }
+                    else -> {
+                        Button(
+                            onClick = onToggleConnect,
+                            shapes = ButtonDefaults.shapes()
+                        ) {
+                            Text("Reconnect")
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.weight(1f))
@@ -510,7 +551,7 @@ private fun SavedDeviceCard(
                         containerColor = Color.Transparent,
                         contentColor = if (devState.isActive) cs.onSecondaryContainer else cs.onSurfaceVariant
                     ),
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(Icons.Rounded.Edit, contentDescription = "Rename ${devState.device.displayName}", modifier = Modifier.size(18.dp))
                 }
@@ -521,7 +562,7 @@ private fun SavedDeviceCard(
                         containerColor = Color.Transparent,
                         contentColor = cs.error.copy(alpha = 0.88f)
                     ),
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(Icons.Rounded.Delete, contentDescription = "Remove ${devState.device.displayName}", modifier = Modifier.size(18.dp))
                 }

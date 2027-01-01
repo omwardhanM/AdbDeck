@@ -216,8 +216,10 @@ class AtvV2Test {
                 pinnedCertSha256 = "0".repeat(64)
             )
             assertTrue(wrongRes is AtvConnectResult.Failed)
-            assertTrue((wrongRes as AtvConnectResult.Failed).error is DeckError.CertificateMismatch ||
-                wrongRes.error is DeckError.Io)
+            assertTrue(
+                "Expected CertificateMismatch, got ${(wrongRes as AtvConnectResult.Failed).error}",
+                wrongRes.error is DeckError.CertificateMismatch
+            )
         } finally {
             pairServer.close()
             remoteServer.close()
@@ -394,5 +396,25 @@ class AtvV2Test {
             remoteServer.close()
             serverThread.join(500)
         }
+    }
+
+    @Test
+    fun protoReader_rejectsOverflowingLengthDelimitedSize() {
+        // Field 1 (wire type 2 = tag 0x0A) with varint length 0xFFFFFFFF (4 GB) on a 1-byte buffer.
+        val crafted = byteArrayOf(
+            0x0A,
+            0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x0F,
+            0x01
+        )
+        val reader = ProtoReader(crafted)
+        val tag = reader.readTag()
+        assertEquals(1, reader.fieldNumber(tag!!))
+        var threw = false
+        try {
+            reader.readBytes()
+        } catch (_: java.io.IOException) {
+            threw = true
+        }
+        assertTrue(threw)
     }
 }

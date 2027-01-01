@@ -189,6 +189,14 @@ data class DeckConfig(
         require(maxWarmSessions >= 1) { "maxWarmSessions must be >= 1" }
         require(heartbeatIntervalMs >= 1_000L) { "heartbeatIntervalMs must be >= 1000" }
         require(maxReconnectAttempts >= 0) { "maxReconnectAttempts must be >= 0" }
+        require(reconnectBaseDelayMs in 1L..60_000L) { "reconnectBaseDelayMs must be in 1..60000" }
+        require(repeatInitialDelayMs in 1L..10_000L) { "repeatInitialDelayMs must be in 1..10000" }
+        require(repeatIntervalMs in 1L..10_000L) { "repeatIntervalMs must be in 1..10000" }
+        require(connectTimeoutMs in 1L..Int.MAX_VALUE.toLong()) { "connectTimeoutMs must fit in positive Int" }
+        require(handshakeTimeoutMs in 1L..Int.MAX_VALUE.toLong()) { "handshakeTimeoutMs must fit in positive Int" }
+        require(authPromptTimeoutMs in 1L..Int.MAX_VALUE.toLong()) { "authPromptTimeoutMs must fit in positive Int" }
+        require(shellTimeoutMs in 1L..Int.MAX_VALUE.toLong()) { "shellTimeoutMs must fit in positive Int" }
         require(subnetScanConcurrency in 1..128) { "subnetScanConcurrency must be in 1..128" }
+        require(subnetScanTimeoutMs in 1..60_000) { "subnetScanTimeoutMs must be in 1..60000" }
     }
 }

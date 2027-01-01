@@ -3,8 +3,6 @@ package com.adbdeck.adb
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 data class AdbPacket(
     val command: Int,
@@ -103,26 +101,24 @@ object AdbProtocol {
         arg1: Int,
         payload: ByteArray
     ) {
-        val buf = ByteBuffer.wrap(dest, 0, HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-        buf.putInt(command)
-        buf.putInt(arg0)
-        buf.putInt(arg1)
-        buf.putInt(payload.size)
-        buf.putInt(checksum(payload))
-        buf.putInt(command.inv())
+        require(dest.size >= HEADER_SIZE) { "Header buffer must be at least $HEADER_SIZE bytes" }
+        writeIntLe(dest, 0, command)
+        writeIntLe(dest, 4, arg0)
+        writeIntLe(dest, 8, arg1)
+        writeIntLe(dest, 12, payload.size)
+        writeIntLe(dest, 16, checksum(payload))
+        writeIntLe(dest, 20, command.inv())
     }
 
     @Throws(IOException::class)
     fun readPacket(input: InputStream, headerScratch: ByteArray = ByteArray(HEADER_SIZE)): AdbPacket {
+        require(headerScratch.size >= HEADER_SIZE) { "Header scratch must be at least $HEADER_SIZE bytes" }
         readFully(input, headerScratch, HEADER_SIZE)
-        val header = ByteBuffer.wrap(headerScratch, 0, HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-        val command = header.int
-        val arg0 = header.int
-        val arg1 = header.int
-        val length = header.int
-        @Suppress("UNUSED_VARIABLE")
-        val check = header.int
-        val magic = header.int
+        val command = readIntLe(headerScratch, 0)
+        val arg0 = readIntLe(headerScratch, 4)
+        val arg1 = readIntLe(headerScratch, 8)
+        val length = readIntLe(headerScratch, 12)
+        val magic = readIntLe(headerScratch, 20)
 
         if (magic != command.inv()) {
             throw IOException("Invalid ADB packet magic (cmd=0x${command.toUInt().toString(16)})")
@@ -139,6 +135,19 @@ object AdbProtocol {
         return AdbPacket(command = command, arg0 = arg0, arg1 = arg1, payload = payload)
     }
 
+    private fun writeIntLe(dest: ByteArray, offset: Int, value: Int) {
+        dest[offset] = (value and 0xFF).toByte()
+        dest[offset + 1] = ((value ushr 8) and 0xFF).toByte()
+        dest[offset + 2] = ((value ushr 16) and 0xFF).toByte()
+        dest[offset + 3] = ((value ushr 24) and 0xFF).toByte()
+    }
+
+    private fun readIntLe(src: ByteArray, offset: Int): Int =
+        (src[offset].toInt() and 0xFF) or
+            ((src[offset + 1].toInt() and 0xFF) shl 8) or
+            ((src[offset + 2].toInt() and 0xFF) shl 16) or
+            ((src[offset + 3].toInt() and 0xFF) shl 24)
+
     @Throws(IOException::class)
     private fun readFully(input: InputStream, dest: ByteArray, size: Int) {
         var offset = 0
@@ -152,7 +161,7 @@ object AdbProtocol {
     }
 
     fun parseBanner(bannerBytes: ByteArray): AdbBanner {
-        val raw = bannerBytes.toString(Charsets.UTF_8).trimEnd('\u0000', ' ')
+        val raw = bannerBytes.toString(Charsets.UTF_8).substringBefore('\u0000').trimEnd(' ')
         val type = raw.substringBefore("::", raw)
         val propsPart = raw.substringAfter("::", "")
         if (propsPart.isEmpty()) {
@@ -175,8 +184,10 @@ object AdbProtocol {
         return AdbBanner(type = type, props = props, features = features)
     }
 
-    fun escapeShellArg(value: String): String =
-        "'" + value.replace("'", "'\\''") + "'"
+    fun escapeShellArg(value: String): String {
+        require('\u0000' !in value) { "Shell argument cannot contain NUL byte" }
+        return "'" + value.replace("'", "'\\''") + "'"
+    }
 
     fun buildKeyEventCommand(
         useCmdInput: Boolean,
@@ -216,13 +227,20 @@ object AdbProtocol {
             }
         }
 
-        for (ch in text) {
+        var idx = 0
+        while (idx < text.length) {
+            val ch = text[idx]
             when {
                 ch == ' ' -> {
                     flush()
                     commands.add("$inputPrefix keyevent 62")
                 }
-                ch == '\n' || ch == '\r' -> {
+                ch == '\r' -> {
+                    flush()
+                    commands.add("$inputPrefix keyevent 66")
+                    if (idx + 1 < text.length && text[idx + 1] == '\n') idx++
+                }
+                ch == '\n' -> {
                     flush()
                     commands.add("$inputPrefix keyevent 66")
                 }
@@ -233,6 +251,7 @@ object AdbProtocol {
                 ch.code in 0x21..0x7E -> chunk.append(ch)
                 else -> skipped++
             }
+            idx++
         }
         flush()
         return ShellTextResult(commands = commands, skippedNonAscii = skipped)

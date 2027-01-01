@@ -73,7 +73,9 @@ class StaticNetworkMonitor(
 class InMemoryKeyStore : KeyStoreProvider {
     @Volatile
     private var stored: StoredKeyPair? = null
-    override fun load(): StoredKeyPair? = stored
+    override fun load(): StoredKeyPair? = stored?.let {
+        StoredKeyPair(it.privatePkcs8.copyOf(), it.publicX509.copyOf())
+    }
     override fun save(pair: StoredKeyPair) {
         stored = StoredKeyPair(pair.privatePkcs8.copyOf(), pair.publicX509.copyOf())
     }

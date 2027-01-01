@@ -1,10 +1,12 @@
 package com.adbdeck.adbtls
 
 import com.adbdeck.adb.AdbCrypto
+import com.adbdeck.adb.AdbDeckException
 import com.adbdeck.adb.AdbTransportSession
 import com.adbdeck.core.model.AppEntry
 import com.adbdeck.core.model.ConnectionStatus
 import com.adbdeck.core.model.DeckConfig
+import com.adbdeck.core.model.DeckError
 import com.adbdeck.core.model.DeviceId
 import com.adbdeck.core.model.DeviceProtocol
 import com.adbdeck.core.model.DeviceRecord
@@ -32,13 +34,16 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.net.Socket
+import java.security.cert.CertificateException
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLSocket
 
 class AdbTlsTransportProvider(
     private val cryptoProvider: () -> AdbCrypto,
-    certStore: CertificateStoreProvider,
+    private val certStore: CertificateStoreProvider,
     private val exporter: TlsKeyExporter,
     private val config: DeckConfig = DeckConfig(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -61,18 +66,27 @@ class AdbTlsTransportProvider(
     )
 
     override val protocol: DeviceProtocol = DeviceProtocol.ADB_TLS
-    private val identity: TlsIdentity by lazy {
-        SelfSignedCertGenerator.loadOrCreate(certStore, commonName = config.clientName)
+    private val identityMutex = Mutex()
+    @Volatile
+    private var cachedIdentity: TlsIdentity? = null
+
+    private suspend fun getIdentity(): TlsIdentity {
+        cachedIdentity?.let { return it }
+        return identityMutex.withLock {
+            cachedIdentity ?: withContext(ioDispatcher) {
+                SelfSignedCertGenerator.loadOrCreate(certStore, commonName = config.clientName)
+            }.also { cachedIdentity = it }
+        }
     }
 
     override fun createSession(deviceId: DeviceId, callbacks: TransportCallbacks): TransportSession =
-        AdbTlsSession(deviceId, cryptoProvider, identity, exporter, config, ioDispatcher, clock, callbacks)
+        AdbTlsSession(deviceId, cryptoProvider, ::getIdentity, exporter, config, ioDispatcher, clock, callbacks)
 }
 
 private class AdbTlsSession(
     override val deviceId: DeviceId,
-    cryptoProvider: () -> AdbCrypto,
-    private val identity: TlsIdentity,
+    private val cryptoProvider: () -> AdbCrypto,
+    private val identityProvider: suspend () -> TlsIdentity,
     private val exporter: TlsKeyExporter,
     private val config: DeckConfig,
     private val ioDispatcher: CoroutineDispatcher,
@@ -101,10 +115,10 @@ private class AdbTlsSession(
         callbacks = callbacks,
         tlsUpgraderFactory = { record ->
             { plainSocket: Socket ->
-                val trustMode = record.pinnedCertSha256?.takeIf { it.isNotBlank() }
-                    ?.let { TrustMode.Pinned(it) }
-                    ?: TrustMode.CaptureForPairing()
-                val ctx = exporter.createTls13Context(identity, trustMode)
+                val expectedPin = record.pinnedCertSha256?.takeIf { it.isNotBlank() }
+                    ?: throw AdbDeckException(DeckError.PairingFailed("Missing pinned TLS certificate"))
+                val identity = identityProvider()
+                val ctx = exporter.createTls13Context(identity, TrustMode.Pinned(expectedPin))
                 val ssl = ctx.socketFactory.createSocket(
                     plainSocket,
                     record.endpoint.host,
@@ -112,7 +126,21 @@ private class AdbTlsSession(
                     true
                 ) as SSLSocket
                 ssl.enabledProtocols = arrayOf("TLSv1.3")
-                ssl.startHandshake()
+                try {
+                    ssl.startHandshake()
+                } catch (e: SSLHandshakeException) {
+                    val certError = generateSequence<Throwable>(e) { it.cause }
+                        .firstOrNull { it is CertificateException }
+                    if (certError != null) {
+                        throw AdbDeckException(
+                            DeckError.CertificateMismatch(
+                                expectedPin,
+                                certError.message ?: "mismatch"
+                            )
+                        )
+                    }
+                    throw e
+                }
                 ssl
             }
         },
@@ -134,8 +162,6 @@ private class AdbTlsSession(
         }
     )
 
-    private val pairCryptoProvider = cryptoProvider
-
     override suspend fun connect(record: DeviceRecord) {
         mutex.withLock {
             cancelPairingLocked()
@@ -144,6 +170,7 @@ private class AdbTlsSession(
         if (record.isTrusted && !record.pinnedCertSha256.isNullOrBlank()) {
             delegate.connect(record)
         } else {
+            delegate.disconnect()
             callbacks.onStatusChanged(
                 deviceId,
                 ConnectionStatus.AwaitingAuthorization(
@@ -155,58 +182,64 @@ private class AdbTlsSession(
 
     override suspend fun submitPairingSecret(secret: PairingSecret): Result<Unit> {
         val record = currentRecord
-            ?: return Result.failure(IllegalStateException("No active ADB TLS device"))
+            ?: return Result.failure(AdbDeckException(DeckError.NotConnected(deviceId)))
         val pairingPort = secret.pairingPort ?: record.endpoint.pairingPort
             ?: return Result.failure(IllegalArgumentException("Pairing port is required for ADB Wireless Debugging"))
 
-        val client = AdbTlsPairingClient(identity, pairCryptoProvider, exporter, config, ioDispatcher)
         val token = mutex.withLock {
             cancelPairingLocked()
-            activePairingClient = client
             generation.incrementAndGet()
         }
 
         callbacks.onStatusChanged(deviceId, ConnectionStatus.Connecting(1))
         val job = scope.launch {
+            val identity = identityProvider()
+            val client = AdbTlsPairingClient(identity, cryptoProvider, exporter, config, ioDispatcher)
+            val attached = mutex.withLock {
+                if (generation.get() != token) false
+                else {
+                    activePairingClient = client
+                    true
+                }
+            }
+            if (!attached) return@launch
             val outcome = client.pair(
                 host = record.endpoint.host,
                 pairingPort = pairingPort,
                 pinCode = secret.code
             )
-            val stillValid = mutex.withLock {
+            mutex.withLock {
                 if (activePairingClient === client) activePairingClient = null
-                generation.get() == token
-            }
-            if (!stillValid) return@launch
-
-            when (outcome) {
-                is AdbTlsPairingResult.Paired -> {
-                    val pairedRecord = record.copy(
-                        endpoint = record.endpoint.copy(pairingPort = pairingPort),
-                        isTrusted = true,
-                        pinnedCertSha256 = outcome.pinnedCertSha256
-                    )
-                    mutex.withLock { currentRecord = pairedRecord }
-                    // Persist pin without emitting premature DeviceConnected before A_STLS succeeds.
-                    callbacks.onCertPinUpdated(
-                        deviceId = deviceId,
-                        pinnedCertSha256 = outcome.pinnedCertSha256,
-                        pairingPort = pairingPort,
-                        isTrusted = true
-                    )
-                    delegate.connect(pairedRecord)
-                }
-                is AdbTlsPairingResult.Rejected -> {
-                    callbacks.onPairingRejected(deviceId, outcome.reason)
-                    callbacks.onStatusChanged(
-                        deviceId,
-                        ConnectionStatus.AwaitingAuthorization(
-                            PairingChallenge.EnterWirelessPin(length = 6, pairingPort = pairingPort)
+                if (generation.get() != token) return@launch
+                when (outcome) {
+                    is AdbTlsPairingResult.Paired -> {
+                        val pairedRecord = record.copy(
+                            endpoint = record.endpoint.copy(pairingPort = pairingPort),
+                            isTrusted = true,
+                            pinnedCertSha256 = outcome.pinnedCertSha256
                         )
-                    )
-                }
-                is AdbTlsPairingResult.Failed -> {
-                    callbacks.onStatusChanged(deviceId, ConnectionStatus.Error(outcome.error))
+                        currentRecord = pairedRecord
+                        // Persist pin without emitting premature DeviceConnected before A_STLS succeeds.
+                        callbacks.onCertPinUpdated(
+                            deviceId = deviceId,
+                            pinnedCertSha256 = outcome.pinnedCertSha256,
+                            pairingPort = pairingPort,
+                            isTrusted = true
+                        )
+                        delegate.connect(pairedRecord)
+                    }
+                    is AdbTlsPairingResult.Rejected -> {
+                        callbacks.onPairingRejected(deviceId, outcome.reason)
+                        callbacks.onStatusChanged(
+                            deviceId,
+                            ConnectionStatus.AwaitingAuthorization(
+                                PairingChallenge.EnterWirelessPin(length = 6, pairingPort = pairingPort)
+                            )
+                        )
+                    }
+                    is AdbTlsPairingResult.Failed -> {
+                        callbacks.onStatusChanged(deviceId, ConnectionStatus.Error(outcome.error))
+                    }
                 }
             }
         }

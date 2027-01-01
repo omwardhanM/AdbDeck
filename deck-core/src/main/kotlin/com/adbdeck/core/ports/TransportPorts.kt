@@ -37,7 +37,9 @@ interface CertificateStoreProvider {
 class InMemoryCertificateStore : CertificateStoreProvider {
     @Volatile
     private var stored: StoredCertificatePair? = null
-    override fun load(): StoredCertificatePair? = stored
+    override fun load(): StoredCertificatePair? = stored?.let {
+        StoredCertificatePair(it.privatePkcs8.copyOf(), it.certificateDer.copyOf())
+    }
     override fun save(pair: StoredCertificatePair) {
         stored = StoredCertificatePair(pair.privatePkcs8.copyOf(), pair.certificateDer.copyOf())
     }

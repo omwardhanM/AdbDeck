@@ -26,7 +26,7 @@ class Spake25519 private constructor(
             Ed25519.scalarMul(Ed25519.BASE, privateScalar),
             Ed25519.scalarMul(blind, passwordScalar)
         )
-        return Ed25519.encodePoint(pub).also { myMsg = it }
+        return Ed25519.encodePoint(pub).also { myMsg = it.copyOf() }
     }
 
     fun processMessage(theirMsg: ByteArray): ByteArray {
@@ -191,10 +191,9 @@ internal object Ed25519 {
     }
 
     fun isIdentity(p: Point): Boolean {
-        val invZ = p.z.modInverse(P)
-        val ax = p.x.multiply(invZ).mod(P)
-        val ay = p.y.multiply(invZ).mod(P)
-        return ax == BigInteger.ZERO && ay == BigInteger.ONE
+        val mz = p.z.mod(P)
+        if (mz.signum() == 0) return true
+        return p.x.mod(P).signum() == 0 && p.y.mod(P) == mz
     }
 
     fun encodePoint(p: Point): ByteArray {

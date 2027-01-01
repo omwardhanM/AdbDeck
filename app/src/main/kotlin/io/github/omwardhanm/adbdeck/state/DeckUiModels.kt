@@ -7,7 +7,6 @@ import com.adbdeck.core.model.DeviceId
 import com.adbdeck.core.model.DeviceProfile
 import com.adbdeck.core.model.DeviceProtocol
 import com.adbdeck.core.model.DiscoveredEndpoint
-import com.adbdeck.core.model.KeyGroup
 import com.adbdeck.core.model.PairingChallenge
 import com.adbdeck.core.model.PowerState
 
@@ -83,7 +82,6 @@ data class DeckUiState(
     val dynamicColor: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val keepRunningInBackground: Boolean = false,
-    val showRunningNotification: Boolean = false,
     val seenNearbyKeys: Set<String> = emptySet(),
     val activeTab: DeckTab = DeckTab.DECK,
     val activeSheet: ActiveSheet = ActiveSheet.NONE,
@@ -140,12 +138,12 @@ object DeckUiFormat {
             if (ms != null) "Connected · ${ms}ms" else "Connected"
         }
         is ConnectionStatus.Connecting -> "Connecting…"
-        is ConnectionStatus.AwaitingAuthorization -> when (status.challenge) {
+        is ConnectionStatus.AwaitingAuthorization -> when (val ch = status.challenge) {
             PairingChallenge.ConfirmOnDevice -> "Allow on TV"
             is PairingChallenge.EnterHexCode -> "Enter hex code"
-            is PairingChallenge.EnterWirelessPin -> "Enter 6-digit PIN"
+            is PairingChallenge.EnterWirelessPin -> "Enter ${ch.length}-digit PIN"
         }
-        is ConnectionStatus.Reconnecting -> "Reconnecting (${status.attempt})"
+        is ConnectionStatus.Reconnecting -> "Reconnecting · #${status.attempt}"
         is ConnectionStatus.Error -> status.error.message
         ConnectionStatus.Disconnected -> "Disconnected"
     }
@@ -163,13 +161,6 @@ object DeckUiFormat {
     fun sanitizeNumericPin(raw: String, maxLength: Int = 6): String =
         raw.filter { it.isDigit() }.take(maxLength)
 
-    fun defaultTabForGroups(groups: List<KeyGroup>): DeckTab =
-        if (groups.indexOf(KeyGroup.STB_CHANNELS) in 0..3 && groups.contains(KeyGroup.STB_COLOR)) {
-            DeckTab.NUM
-        } else {
-            DeckTab.DECK
-        }
-
     fun appsDisconnectedMessage(deviceName: String?): String =
         if (!deviceName.isNullOrBlank()) {
             "Connect to $deviceName to browse installed apps."
@@ -180,7 +171,7 @@ object DeckUiFormat {
     fun appsUnsupportedMessage(protocol: DeviceProtocol?, deviceName: String?): String {
         val proto = protocol?.let { protocolBadge(it) } ?: "this protocol"
         val target = deviceName?.takeIf { it.isNotBlank() } ?: "this device"
-        return "Installed app browsing isn't supported over $proto on $target. Use pinned shortcuts or switch to ADB (port 5555)."
+        return "App browsing isn't available over $proto on $target. Use shortcuts or ADB port 5555."
     }
 
     fun capabilityBadges(

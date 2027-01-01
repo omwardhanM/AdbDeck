@@ -24,7 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -39,14 +39,18 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.omwardhanm.adbdeck.ui.theme.LocalHapticsEnabled
+import com.adbdeck.core.model.PressMode
 import com.adbdeck.core.model.RemoteKey
 import com.adbdeck.core.model.VolumeState
 
@@ -61,6 +65,7 @@ fun ExpressiveRocker(
     downKey: RemoteKey,
     onKeyDown: (RemoteKey) -> Unit,
     onKeyUp: (RemoteKey) -> Unit,
+    onKeyTap: (RemoteKey, PressMode) -> Unit,
     modifier: Modifier = Modifier,
     width: Dp = 80.dp,
     height: Dp = 156.dp,
@@ -74,9 +79,10 @@ fun ExpressiveRocker(
 
     val curDown by rememberUpdatedState(onKeyDown)
     val curUp by rememberUpdatedState(onKeyUp)
+    val curTap by rememberUpdatedState(onKeyTap)
     val curHaptics by rememberUpdatedState(haptics)
 
-    var activeHalf by remember { mutableStateOf<Int?>(null) } // 1 = top, -1 = bottom
+    var activeHalf by remember { mutableIntStateOf(0) } // 1 = top, -1 = bottom
     val tiltY by animateFloatAsState(
         targetValue = when (activeHalf) {
             1 -> -2.5f
@@ -116,12 +122,16 @@ fun ExpressiveRocker(
                 .graphicsLayer {
                     translationY = tiltY * density
                 }
-                .semantics {
+                .clearAndSetSemantics {
                     contentDescription = "$label rocker"
-                    customActions = listOf(
-                        CustomAccessibilityAction("$label up") { curDown(upKey); curUp(upKey); true },
-                        CustomAccessibilityAction("$label down") { curDown(downKey); curUp(downKey); true }
-                    )
+                    if (enabled) {
+                        customActions = listOf(
+                            CustomAccessibilityAction("$label up") { curTap(upKey, PressMode.TAP); true },
+                            CustomAccessibilityAction("$label down") { curTap(downKey, PressMode.TAP); true }
+                        )
+                    } else {
+                        disabled()
+                    }
                 }
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
@@ -138,7 +148,7 @@ fun ExpressiveRocker(
                             waitForUpOrCancellation()
                         } finally {
                             curUp(key)
-                            activeHalf = null
+                            activeHalf = 0
                         }
                     }
                 }
@@ -204,9 +214,21 @@ private fun ExpressiveVolumeMeter(
     )
     val fillColor = if (volumeState.muted) cs.error else cs.primary
 
+    val desc = if (volumeState.muted) {
+        "Muted"
+    } else if (volumeState.maxLevel > 0) {
+        "${volumeState.level} of ${volumeState.maxLevel}"
+    } else {
+        "${volumeState.level}"
+    }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.height(height)
+        modifier = Modifier
+            .height(height)
+            .clearAndSetSemantics {
+                contentDescription = "Volume level"
+                stateDescription = desc
+            }
     ) {
         Box(
             modifier = Modifier

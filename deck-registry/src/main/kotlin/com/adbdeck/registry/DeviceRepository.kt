@@ -49,6 +49,7 @@ object RegistryCodec {
         val root = MinimalJson.parse(json) as? JsonValue.Obj ?: return RegistrySnapshot()
         val devices = root.arr("devices")?.items
             ?.mapNotNull { decodeDevice(it as? JsonValue.Obj) }
+            ?.distinctBy { it.id }
             .orEmpty()
         val shortcutsArr = root.arr("shortcuts")
         val shortcuts = if (shortcutsArr != null) {
@@ -131,7 +132,7 @@ object RegistryCodec {
             model = obj.string("model")?.takeIf { it.isNotBlank() },
             manufacturer = obj.string("manufacturer")?.takeIf { it.isNotBlank() },
             brand = obj.string("brand")?.takeIf { it.isNotBlank() },
-            sdkInt = obj.int("sdkInt"),
+            sdkInt = obj.int("sdkInt")?.takeIf { it > 0 },
             category = DeviceCategory.fromKey(obj.string("category")),
             profile = DeviceProfile.fromKey(obj.string("profile")),
             isManual = obj.bool("isManual") ?: false,
@@ -184,41 +185,69 @@ object RegistryCodec {
     }
 }
 
+data class DiscoveryPatch(
+    val id: DeviceId,
+    val expectedHost: String,
+    val expectedPort: Int,
+    val host: String,
+    val port: Int,
+    val pairingPort: Int?,
+    val friendlyName: String,
+    val nsdServiceName: String?
+)
+
 class DeviceRepository(private val storage: TextStorage) {
     private val mutex = Mutex()
+
+    @Volatile
     private var snapshot: RegistrySnapshot = RegistryCodec.decode(storage.read())
 
     fun current(): RegistrySnapshot = snapshot
 
     suspend fun upsertDevice(device: DeviceRecord, setActive: Boolean = false): RegistrySnapshot = mutex.withLock {
-        val index = snapshot.devices.indexOfFirst {
-            it.id == device.id || it.endpoint.key == device.endpoint.key
-        }
+        // Match by endpoint key (not mutable host-derived id) to avoid DHCP record hijacking.
+        val index = snapshot.devices.indexOfFirst { it.endpoint.key == device.endpoint.key }
         val updatedList = if (index >= 0) {
             val prev = snapshot.devices[index]
+            val incomingFriendly = device.friendlyName.trim()
+            val prevFriendly = prev.friendlyName.trim()
+            val keepPrevFriendly = prevFriendly.isNotEmpty() &&
+                prevFriendly != prev.endpoint.host &&
+                !prevFriendly.startsWith("adb-", ignoreCase = true) &&
+                !prevFriendly.equals("ADB Device", ignoreCase = true) &&
+                (incomingFriendly.isEmpty() ||
+                    incomingFriendly == device.endpoint.host ||
+                    incomingFriendly.startsWith("adb-", ignoreCase = true) ||
+                    incomingFriendly.equals("ADB Device", ignoreCase = true))
             val merged = device.copy(
                 id = prev.id,
                 endpoint = device.endpoint.copy(
                     pairingPort = device.endpoint.pairingPort ?: prev.endpoint.pairingPort
                 ),
+                friendlyName = if (keepPrevFriendly) prev.friendlyName else device.friendlyName,
                 customName = device.customName ?: prev.customName,
+                model = device.model ?: prev.model,
+                manufacturer = device.manufacturer ?: prev.manufacturer,
+                brand = device.brand ?: prev.brand,
+                sdkInt = device.sdkInt ?: prev.sdkInt,
+                profile = if (device.model == null && prev.model != null) prev.profile else device.profile,
                 nsdServiceName = device.nsdServiceName ?: prev.nsdServiceName,
                 pinnedCertSha256 = device.pinnedCertSha256 ?: prev.pinnedCertSha256,
                 isManual = prev.isManual || device.isManual,
                 isTrusted = prev.isTrusted || device.isTrusted,
-                lastConnectedAtMs = maxOf(prev.lastConnectedAtMs, device.lastConnectedAtMs)
+                lastConnectedAtMs = maxOf(prev.lastConnectedAtMs, device.lastConnectedAtMs),
+                capabilities = if (device.model == null && prev.model != null) prev.capabilities else device.capabilities
             )
             snapshot.devices.toMutableList().apply { set(index, merged) }
         } else {
             snapshot.devices + device
         }
         val targetId = if (index >= 0) snapshot.devices[index].id else device.id
-        snapshot = snapshot.copy(
+        val next = snapshot.copy(
             devices = updatedList,
             activeDeviceId = if (setActive) targetId else snapshot.activeDeviceId
         )
-        persistLocked()
-        snapshot
+        commitIfChangedLocked(next)
     }
 
     suspend fun updateDevice(
@@ -236,20 +265,42 @@ class DeviceRepository(private val storage: TextStorage) {
             }
         }
         if (changed) {
-            snapshot = snapshot.copy(devices = updated)
-            persistLocked()
+            commitIfChangedLocked(snapshot.copy(devices = updated))
+        } else {
+            snapshot
         }
-        snapshot
     }
 
-    suspend fun applyBatchUpdates(updates: List<DeviceRecord>): RegistrySnapshot = mutex.withLock {
-        if (updates.isEmpty()) return snapshot
-        val byId = updates.associateBy { it.id }
-        snapshot = snapshot.copy(
-            devices = snapshot.devices.map { byId[it.id] ?: it }
-        )
-        persistLocked()
-        snapshot
+    suspend fun applyDiscoveryPatches(patches: List<DiscoveryPatch>): RegistrySnapshot = mutex.withLock {
+        if (patches.isEmpty()) return snapshot
+        val byId = patches.associateBy { it.id }
+        var changed = false
+        val updated = snapshot.devices.map { current ->
+            val patch = byId[current.id] ?: return@map current
+            // Skip if user/probe concurrently changed host or port since the merge snapshot.
+            if (current.endpoint.host != patch.expectedHost || current.endpoint.port != patch.expectedPort) {
+                return@map current
+            }
+            val next = current.copy(
+                endpoint = current.endpoint.copy(
+                    host = patch.host,
+                    port = patch.port,
+                    pairingPort = patch.pairingPort ?: current.endpoint.pairingPort
+                ),
+                friendlyName = if (current.friendlyName == current.endpoint.host ||
+                    current.friendlyName.startsWith("adb-", ignoreCase = true) ||
+                    current.friendlyName.equals("ADB Device", ignoreCase = true)
+                ) {
+                    patch.friendlyName
+                } else {
+                    current.friendlyName
+                },
+                nsdServiceName = current.nsdServiceName ?: patch.nsdServiceName
+            )
+            if (next != current) changed = true
+            next
+        }
+        if (changed) commitIfChangedLocked(snapshot.copy(devices = updated)) else snapshot
     }
 
     suspend fun removeDevice(deviceId: DeviceId): RegistrySnapshot = mutex.withLock {
@@ -259,29 +310,27 @@ class DeviceRepository(private val storage: TextStorage) {
         } else {
             snapshot.activeDeviceId
         }
-        snapshot = snapshot.copy(devices = remaining, activeDeviceId = nextActive)
-        persistLocked()
-        snapshot
+        commitIfChangedLocked(snapshot.copy(devices = remaining, activeDeviceId = nextActive))
     }
 
     suspend fun setActiveDevice(deviceId: DeviceId?): RegistrySnapshot = mutex.withLock {
+        if (deviceId != null && snapshot.devices.none { it.id == deviceId }) return snapshot
         if (snapshot.activeDeviceId == deviceId) return snapshot
-        snapshot = snapshot.copy(activeDeviceId = deviceId)
-        persistLocked()
-        snapshot
+        commitIfChangedLocked(snapshot.copy(activeDeviceId = deviceId))
     }
 
     suspend fun addShortcut(shortcut: AppShortcut): RegistrySnapshot = mutex.withLock {
-        val withoutDup = snapshot.shortcuts.filterNot { it.id == shortcut.id }
-        snapshot = snapshot.copy(shortcuts = withoutDup + shortcut)
-        persistLocked()
-        snapshot
+        val idx = snapshot.shortcuts.indexOfFirst { it.id == shortcut.id }
+        val nextList = if (idx >= 0) {
+            snapshot.shortcuts.toMutableList().apply { set(idx, shortcut) }
+        } else {
+            snapshot.shortcuts + shortcut
+        }
+        commitIfChangedLocked(snapshot.copy(shortcuts = nextList))
     }
 
     suspend fun removeShortcut(shortcutId: String): RegistrySnapshot = mutex.withLock {
-        snapshot = snapshot.copy(shortcuts = snapshot.shortcuts.filterNot { it.id == shortcutId })
-        persistLocked()
-        snapshot
+        commitIfChangedLocked(snapshot.copy(shortcuts = snapshot.shortcuts.filterNot { it.id == shortcutId }))
     }
 
     suspend fun reorderShortcuts(orderedIds: List<String>): RegistrySnapshot = mutex.withLock {
@@ -291,12 +340,13 @@ class DeviceRepository(private val storage: TextStorage) {
             orderedIds.forEach { id -> byId[id]?.let(::add) }
             snapshot.shortcuts.forEach { s -> if (s.id !in orderedSet) add(s) }
         }
-        snapshot = snapshot.copy(shortcuts = reordered)
-        persistLocked()
-        snapshot
+        commitIfChangedLocked(snapshot.copy(shortcuts = reordered))
     }
 
-    private fun persistLocked() {
-        storage.write(RegistryCodec.encode(snapshot))
+    private fun commitIfChangedLocked(next: RegistrySnapshot): RegistrySnapshot {
+        if (next == snapshot) return snapshot
+        storage.write(RegistryCodec.encode(next))
+        snapshot = next
+        return next
     }
 }

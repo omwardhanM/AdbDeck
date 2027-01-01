@@ -46,6 +46,7 @@ import com.adbdeck.discovery.SubnetScanner
 import com.adbdeck.discovery.TcpPortProbe
 import com.adbdeck.registry.DeviceProfileClassifier
 import com.adbdeck.registry.DeviceRepository
+import com.adbdeck.registry.DiscoveryPatch
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -85,8 +86,8 @@ class AdbDeckEngine(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clock: Clock = SystemClock,
     extraTransportProviders: List<TransportProvider> = emptyList(),
-    adbCrypto: AdbCrypto = AdbCrypto.loadOrCreate(keyStore),
-    private val cryptoRef: AtomicReference<AdbCrypto> = AtomicReference(adbCrypto)
+    adbCrypto: AdbCrypto? = null,
+    private val cryptoRef: AtomicReference<AdbCrypto> = AtomicReference(adbCrypto ?: AdbCrypto.loadOrCreate(keyStore))
 ) {
     private val scope = CoroutineScope(ioDispatcher + SupervisorJob())
     private val repository = DeviceRepository(registryStorage)
@@ -103,6 +104,7 @@ class AdbDeckEngine(
     private val statuses = ConcurrentHashMap<DeviceId, ConnectionStatus>()
     private val powerStates = ConcurrentHashMap<DeviceId, PowerState>()
     private val volumeStates = ConcurrentHashMap<DeviceId, VolumeState>()
+    private val manuallyDisconnected = ConcurrentHashMap.newKeySet<DeviceId>()
 
     private val _state = MutableStateFlow(DeckState())
     val state: StateFlow<DeckState> = _state.asStateFlow()
@@ -145,15 +147,16 @@ class AdbDeckEngine(
         }
 
         override fun onLatencyUpdated(deviceId: DeviceId, latencyMs: Long) {
-            val current = statuses[deviceId] as? ConnectionStatus.Connected ?: return
-            if (current.lastLatencyMs == latencyMs) return
-            val updated = current.copy(lastLatencyMs = latencyMs)
-            statuses[deviceId] = updated
+            val updated = statuses.computeIfPresent(deviceId) { _, st ->
+                val cur = st as? ConnectionStatus.Connected ?: return@computeIfPresent st
+                if (cur.lastLatencyMs == latencyMs) cur else cur.copy(lastLatencyMs = latencyMs)
+            } as? ConnectionStatus.Connected ?: return
+            if (updated.lastLatencyMs != latencyMs) return
             // Fast-path: patch only this device's latency without re-running discovery merge/sort.
             synchronized(publishLock) {
                 val snap = _state.value
                 val nextDevices = snap.devices.map { d ->
-                    if (d.device.id == deviceId) d.copy(status = updated) else d
+                    if (d.device.id == deviceId && d.status is ConnectionStatus.Connected) d.copy(status = updated) else d
                 }
                 _state.value = snap.copy(devices = nextDevices)
             }
@@ -161,9 +164,12 @@ class AdbDeckEngine(
 
         override fun onProbed(deviceId: DeviceId, metadata: ProbedMetadata) {
             scope.launch {
+                if (repository.current().devices.none { it.id == deviceId }) return@launch
                 val now = clock.nowMs()
                 var updatedModel = metadata.model
+                var found = false
                 repository.updateDevice(deviceId) { existing ->
+                    found = true
                     val profile = DeviceProfileClassifier.classifyProfile(
                         model = metadata.model ?: existing.model,
                         manufacturer = metadata.manufacturer ?: existing.manufacturer,
@@ -201,12 +207,14 @@ class AdbDeckEngine(
                         capabilities = metadata.capabilities
                     )
                 }
+                if (!found) return@launch
                 publishState()
                 _events.tryEmit(DeckEvent.DeviceConnected(deviceId, updatedModel, metadata.capabilities))
             }
         }
 
         override fun onVolumeChanged(deviceId: DeviceId, volume: VolumeState) {
+            if (repository.current().devices.none { it.id == deviceId }) return
             volumeStates[deviceId] = volume
             _events.tryEmit(DeckEvent.VolumeChanged(deviceId, volume))
             publishState()
@@ -242,29 +250,35 @@ class AdbDeckEngine(
         scope = scope
     )
 
-    @Volatile
-    private var started = false
+    private val started = AtomicBoolean(false)
 
     fun supportedProtocols(): Set<DeviceProtocol> = providers.keys
 
     fun start() {
-        if (started) return
-        started = true
+        if (!started.compareAndSet(false, true)) return
+        discoveryCoordinator.start()
+        publishState()
         scope.launch {
             discoveryCoordinator.endpoints.collect { publishState() }
         }
         scope.launch {
-            discoveryCoordinator.scanState.collect { publishState() }
+            discoveryCoordinator.scanState.collect { scan ->
+                synchronized(publishLock) {
+                    _state.value = _state.value.copy(scan = scan)
+                }
+            }
         }
         scope.launch {
-            networkMonitor.isWifiConnected.collect { publishState() }
+            networkMonitor.isWifiConnected.collect { wifi ->
+                synchronized(publishLock) {
+                    _state.value = _state.value.copy(isWifiConnected = wifi)
+                }
+            }
         }
         networkMonitor.start {
             discoveryCoordinator.restart()
             scope.launch { reconnectDisconnectedWarmSessions() }
         }
-        discoveryCoordinator.start()
-        publishState()
     }
 
     fun onForeground() {
@@ -287,7 +301,7 @@ class AdbDeckEngine(
     fun refreshDiscovery() = discoveryCoordinator.restart()
 
     fun scanSubnet(prefixOverride: String? = null): Result<String> {
-        val prefix = prefixOverride?.trim()?.takeIf { it.isNotEmpty() }
+        val prefix = prefixOverride?.trim()?.trimEnd('.')?.takeIf { it.isNotEmpty() }
             ?: networkMonitor.localIpv4SubnetPrefix
             ?: return Result.failure(
                 AdbDeckException(
@@ -361,8 +375,9 @@ class AdbDeckEngine(
         if (selectAndConnect) {
             touchLru(saved.id)
             connectRecord(saved)
+        } else {
+            publishState()
         }
-        publishState()
         return Result.success(saved)
     }
 
@@ -406,8 +421,9 @@ class AdbDeckEngine(
         if (selectAndConnect) {
             touchLru(saved.id)
             connectRecord(saved)
+        } else {
+            publishState()
         }
-        publishState()
         return Result.success(saved)
     }
 
@@ -446,9 +462,10 @@ class AdbDeckEngine(
             ?: return Result.failure(AdbDeckException(DeckError.DeviceNotFound(deviceId)))
         repository.setActiveDevice(deviceId)
         touchLru(deviceId)
-        publishState()
         if (autoConnect) {
             connectRecord(device)
+        } else {
+            publishState()
         }
         return Result.success(Unit)
     }
@@ -464,6 +481,7 @@ class AdbDeckEngine(
 
     suspend fun disconnect(deviceId: DeviceId? = null) {
         val targetId = resolveTargetId(deviceId) ?: return
+        manuallyDisconnected.add(targetId)
         sessionsMutex.withLock { sessions[targetId] }?.disconnect()
     }
 
@@ -472,6 +490,7 @@ class AdbDeckEngine(
             ?: return Result.failure(AdbDeckException(DeckError.DeviceNotFound(DeviceId(""))))
         val device = repository.current().devices.firstOrNull { it.id == targetId }
             ?: return Result.failure(AdbDeckException(DeckError.DeviceNotFound(targetId)))
+        manuallyDisconnected.remove(targetId)
         sessionsMutex.withLock { sessions[targetId] }?.disconnect()
         connectRecord(device)
         return Result.success(Unit)
@@ -491,6 +510,16 @@ class AdbDeckEngine(
         category: DeviceCategory? = null,
         endpoint: DeviceEndpoint? = null
     ) {
+        if (endpoint != null && endpoint.protocol !in providers) {
+            val err = DeckError.UnsupportedProtocol(endpoint.protocol)
+            _events.tryEmit(DeckEvent.ErrorOccurred(deviceId, err))
+            return
+        }
+        if (endpoint != null && repository.current().devices.any { it.id != deviceId && it.endpoint.key == endpoint.key }) {
+            val err = DeckError.InvalidEndpoint("Another saved device already uses ${endpoint.host}:${endpoint.port}.")
+            _events.tryEmit(DeckEvent.ErrorOccurred(deviceId, err))
+            return
+        }
         var endpointChanged = false
         repository.updateDevice(deviceId) { existing ->
             val nextEndpoint = endpoint ?: existing.endpoint
@@ -509,17 +538,22 @@ class AdbDeckEngine(
         if (endpointChanged) {
             val old = sessionsMutex.withLock { sessions.remove(deviceId) }
             old?.close()
+            statuses[deviceId] = ConnectionStatus.Disconnected
+            powerStates.remove(deviceId)
+            volumeStates.remove(deviceId)
         }
         publishState()
     }
 
     suspend fun removeDevice(deviceId: DeviceId) {
+        // Remove from repository first so racing transport callbacks immediately see device is gone.
+        repository.removeDevice(deviceId)
+        manuallyDisconnected.remove(deviceId)
         val removed = sessionsMutex.withLock { sessions.remove(deviceId) }
         removed?.close()
         statuses.remove(deviceId)
         powerStates.remove(deviceId)
         volumeStates.remove(deviceId)
-        repository.removeDevice(deviceId)
         publishState()
     }
 
@@ -530,8 +564,8 @@ class AdbDeckEngine(
         mode: PressMode = PressMode.TAP,
         deviceId: DeviceId? = null
     ): Result<Unit> {
-        val session = sessionFor(deviceId)
-            ?: return Result.failure(AdbDeckException(DeckError.NotConnected(deviceId ?: DeviceId(""))))
+        val (_, session) = resolveSession(deviceId)
+            ?: return Result.failure(AdbDeckException(DeckError.NotConnected(resolveTargetId(deviceId) ?: DeviceId(""))))
         return session.sendKey(KeyInput.Standard(key), mode)
     }
 
@@ -540,20 +574,20 @@ class AdbDeckEngine(
         mode: PressMode = PressMode.TAP,
         deviceId: DeviceId? = null
     ): Result<Unit> {
-        val session = sessionFor(deviceId)
-            ?: return Result.failure(AdbDeckException(DeckError.NotConnected(deviceId ?: DeviceId(""))))
+        val (_, session) = resolveSession(deviceId)
+            ?: return Result.failure(AdbDeckException(DeckError.NotConnected(resolveTargetId(deviceId) ?: DeviceId(""))))
         return session.sendKey(KeyInput.Raw(code), mode)
     }
 
     suspend fun keyDown(key: RemoteKey, deviceId: DeviceId? = null): Result<Unit> {
-        val session = sessionFor(deviceId)
-            ?: return Result.failure(AdbDeckException(DeckError.NotConnected(deviceId ?: DeviceId(""))))
+        val (_, session) = resolveSession(deviceId)
+            ?: return Result.failure(AdbDeckException(DeckError.NotConnected(resolveTargetId(deviceId) ?: DeviceId(""))))
         return session.keyDown(KeyInput.Standard(key))
     }
 
     suspend fun keyUp(key: RemoteKey, deviceId: DeviceId? = null): Result<Unit> {
-        val session = sessionFor(deviceId)
-            ?: return Result.failure(AdbDeckException(DeckError.NotConnected(deviceId ?: DeviceId(""))))
+        val (_, session) = resolveSession(deviceId)
+            ?: return Result.failure(AdbDeckException(DeckError.NotConnected(resolveTargetId(deviceId) ?: DeviceId(""))))
         return session.keyUp(KeyInput.Standard(key))
     }
 
@@ -576,7 +610,11 @@ class AdbDeckEngine(
         val failed = linkedMapOf<DeviceId, DeckError>()
         for ((id, res) in outcomes) {
             if (res.isSuccess) succeeded.add(id)
-            else failed[id] = (res.exceptionOrNull() as? AdbDeckException)?.error ?: DeckError.NotConnected(id)
+            else {
+                val ex = res.exceptionOrNull()
+                failed[id] = (ex as? AdbDeckException)?.error
+                    ?: DeckError.Io(ex?.message ?: "Broadcast command failed")
+            }
         }
         val result = BroadcastResult(succeeded, failed)
         _events.tryEmit(DeckEvent.CommandBatchCompleted(key, result))
@@ -588,14 +626,14 @@ class AdbDeckEngine(
         submit: Boolean = false,
         deviceId: DeviceId? = null
     ): Result<Unit> {
-        val session = sessionFor(deviceId)
-            ?: return Result.failure(AdbDeckException(DeckError.NotConnected(deviceId ?: DeviceId(""))))
+        val (_, session) = resolveSession(deviceId)
+            ?: return Result.failure(AdbDeckException(DeckError.NotConnected(resolveTargetId(deviceId) ?: DeviceId(""))))
         return session.sendText(text, submit)
     }
 
     suspend fun launchApp(target: LaunchTarget, deviceId: DeviceId? = null): Result<Unit> {
-        val session = sessionFor(deviceId)
-            ?: return Result.failure(AdbDeckException(DeckError.NotConnected(deviceId ?: DeviceId(""))))
+        val (_, session) = resolveSession(deviceId)
+            ?: return Result.failure(AdbDeckException(DeckError.NotConnected(resolveTargetId(deviceId) ?: DeviceId(""))))
         return session.launchApp(target)
     }
 
@@ -675,6 +713,7 @@ class AdbDeckEngine(
     }
 
     private suspend fun connectRecord(record: DeviceRecord) {
+        manuallyDisconnected.remove(record.id)
         val provider = providers[record.endpoint.protocol] ?: run {
             val err = DeckError.UnsupportedProtocol(record.endpoint.protocol)
             statuses[record.id] = ConnectionStatus.Error(err)
@@ -702,31 +741,42 @@ class AdbDeckEngine(
         evicted.forEach { victim ->
             victim.close()
             statuses[victim.deviceId] = ConnectionStatus.Disconnected
+            powerStates.remove(victim.deviceId)
+            volumeStates.remove(victim.deviceId)
             publishState()
         }
-        session.connect(record)
+        val stillOwner = sessionsMutex.withLock { sessions[record.id] === session }
+        if (stillOwner) {
+            session.connect(record)
+        }
     }
 
     private suspend fun reconnectDisconnectedWarmSessions() {
         val activeIds = sessionsMutex.withLock { sessions.keys.toList() }
         val devicesById = repository.current().devices.associateBy { it.id }
         for (id in activeIds) {
+            if (id in manuallyDisconnected) continue
             val st = statuses[id]
-            if (st is ConnectionStatus.Connected || st is ConnectionStatus.Connecting || st is ConnectionStatus.AwaitingAuthorization) {
+            if (st is ConnectionStatus.Connected ||
+                st is ConnectionStatus.Connecting ||
+                st is ConnectionStatus.Reconnecting ||
+                st is ConnectionStatus.AwaitingAuthorization
+            ) {
                 continue
             }
             devicesById[id]?.let { connectRecord(it) }
         }
     }
 
-    private suspend fun sessionFor(explicit: DeviceId?): TransportSession? {
+    private suspend fun resolveSession(explicit: DeviceId?): Pair<DeviceId, TransportSession>? {
         val id = resolveTargetId(explicit) ?: return null
-        return sessionsMutex.withLock {
+        val session = sessionsMutex.withLock {
             val s = sessions[id] ?: return@withLock null
             sessions.remove(id)
             sessions[id] = s
             s
-        }
+        } ?: return null
+        return id to session
     }
 
     private suspend fun touchLru(deviceId: DeviceId) {
@@ -741,6 +791,7 @@ class AdbDeckEngine(
 
     private fun publishState() = synchronized(publishLock) {
         val snapshot = repository.current()
+        val savedById = snapshot.devices.associateBy { it.id }
         val merged = DeviceRegistryMerger.merge(
             savedDevices = snapshot.devices,
             discoveredEndpoints = discoveryCoordinator.endpoints.value,
@@ -751,12 +802,29 @@ class AdbDeckEngine(
             excludeHost = networkMonitor.localIpv4Address
         )
         if (merged.updatedSavedDevices.isNotEmpty() && batchPersistInFlight.compareAndSet(false, true)) {
-            scope.launch {
-                try {
-                    repository.applyBatchUpdates(merged.updatedSavedDevices)
-                } finally {
-                    batchPersistInFlight.set(false)
+            val patches = merged.updatedSavedDevices.mapNotNull { updated ->
+                val prev = savedById[updated.id] ?: return@mapNotNull null
+                DiscoveryPatch(
+                    id = updated.id,
+                    expectedHost = prev.endpoint.host,
+                    expectedPort = prev.endpoint.port,
+                    host = updated.endpoint.host,
+                    port = updated.endpoint.port,
+                    pairingPort = updated.endpoint.pairingPort,
+                    friendlyName = updated.friendlyName,
+                    nsdServiceName = updated.nsdServiceName
+                )
+            }
+            if (patches.isNotEmpty()) {
+                scope.launch {
+                    try {
+                        repository.applyDiscoveryPatches(patches)
+                    } finally {
+                        batchPersistInFlight.set(false)
+                    }
                 }
+            } else {
+                batchPersistInFlight.set(false)
             }
         }
         _state.value = DeckState(

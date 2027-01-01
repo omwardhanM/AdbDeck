@@ -95,6 +95,7 @@ object MinimalJson {
 
     private class Parser(private val src: String) {
         private var pos = 0
+        private var depth = 0
         val isEof: Boolean get() = pos >= src.length
 
         fun skipWhitespace() {
@@ -119,11 +120,13 @@ object MinimalJson {
         }
 
         private fun parseObject(): JsonValue.Obj {
+            if (++depth > MAX_NESTING_DEPTH) fail("JSON nesting depth exceeded")
             pos++ // '{'
             val map = linkedMapOf<String, JsonValue>()
             skipWhitespace()
             if (!isEof && src[pos] == '}') {
                 pos++
+                depth--
                 return JsonValue.Obj(map)
             }
             while (true) {
@@ -140,6 +143,7 @@ object MinimalJson {
                     ',' -> pos++
                     '}' -> {
                         pos++
+                        depth--
                         return JsonValue.Obj(map)
                     }
                     else -> fail("Expected ',' or '}' at $pos")
@@ -148,11 +152,13 @@ object MinimalJson {
         }
 
         private fun parseArray(): JsonValue.Arr {
+            if (++depth > MAX_NESTING_DEPTH) fail("JSON nesting depth exceeded")
             pos++ // '['
             val list = mutableListOf<JsonValue>()
             skipWhitespace()
             if (!isEof && src[pos] == ']') {
                 pos++
+                depth--
                 return JsonValue.Arr(list)
             }
             while (true) {
@@ -163,6 +169,7 @@ object MinimalJson {
                     ',' -> pos++
                     ']' -> {
                         pos++
+                        depth--
                         return JsonValue.Arr(list)
                     }
                     else -> fail("Expected ',' or ']' at $pos")
@@ -189,8 +196,11 @@ object MinimalJson {
                             'u' -> {
                                 if (pos + 4 > src.length) fail("Incomplete unicode escape")
                                 val hex = src.substring(pos, pos + 4)
+                                if (!hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                                    fail("Invalid unicode escape: $hex")
+                                }
                                 pos += 4
-                                val code = hex.toIntOrNull(16) ?: fail("Invalid unicode escape: $hex")
+                                val code = hex.toInt(16)
                                 sb.append(code.toChar())
                             }
                             else -> fail("Invalid escape '\\$esc'")
@@ -237,4 +247,6 @@ object MinimalJson {
 
         private fun fail(message: String): Nothing = throw IllegalArgumentException(message)
     }
+
+    private const val MAX_NESTING_DEPTH = 64
 }

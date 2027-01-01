@@ -1,6 +1,5 @@
 package io.github.omwardhanm.adbdeck
 
-import io.github.omwardhanm.adbdeck.state.DeckTab
 import io.github.omwardhanm.adbdeck.state.DeckUiFormat
 import io.github.omwardhanm.adbdeck.state.DeckUiState
 import com.adbdeck.core.model.ConnectionStatus
@@ -13,7 +12,6 @@ import com.adbdeck.core.model.DeviceRecord
 import com.adbdeck.core.model.DeviceState
 import com.adbdeck.core.model.DiscoveredEndpoint
 import com.adbdeck.core.model.DiscoverySource
-import com.adbdeck.core.model.KeyGroup
 import com.adbdeck.core.model.PairingChallenge
 import com.adbdeck.core.model.PowerState
 import org.junit.Assert.assertEquals
@@ -49,6 +47,8 @@ class DeckUiFormattingTest {
         assertEquals("Allow on TV", DeckUiFormat.statusLabel(ConnectionStatus.AwaitingAuthorization(PairingChallenge.ConfirmOnDevice)))
         assertEquals("Enter hex code", DeckUiFormat.statusLabel(ConnectionStatus.AwaitingAuthorization(PairingChallenge.EnterHexCode(6))))
         assertEquals("Enter 6-digit PIN", DeckUiFormat.statusLabel(ConnectionStatus.AwaitingAuthorization(PairingChallenge.EnterWirelessPin(6, 37891))))
+        assertEquals("Enter 4-digit PIN", DeckUiFormat.statusLabel(ConnectionStatus.AwaitingAuthorization(PairingChallenge.EnterWirelessPin(4, 37891))))
+        assertEquals("Reconnecting · #2", DeckUiFormat.statusLabel(ConnectionStatus.Reconnecting(2, null)))
         assertEquals("Awake", DeckUiFormat.powerLabel(PowerState.AWAKE))
         assertEquals(
             "Connect to JHSD200 to browse installed apps.",
@@ -59,30 +59,17 @@ class DeckUiFormattingTest {
             DeckUiFormat.appsDisconnectedMessage(null)
         )
         assertEquals(
-            "Installed app browsing isn't supported over ATV on Living Room TV. Use pinned shortcuts or switch to ADB (port 5555).",
+            "App browsing isn't available over ATV on Living Room TV. Use shortcuts or ADB port 5555.",
             DeckUiFormat.appsUnsupportedMessage(DeviceProtocol.ATV_V2, "Living Room TV")
         )
         assertEquals(
-            "Installed app browsing isn't supported over this protocol on this device. Use pinned shortcuts or switch to ADB (port 5555).",
+            "App browsing isn't available over this protocol on this device. Use shortcuts or ADB port 5555.",
             DeckUiFormat.appsUnsupportedMessage(null, null)
         )
     }
 
     @Test
-    fun recommendedTabAndDisplayNamePreference() {
-        assertEquals(
-            DeckTab.NUM,
-            DeckUiFormat.defaultTabForGroups(
-                listOf(KeyGroup.POWER, KeyGroup.NAVIGATION, KeyGroup.VOLUME, KeyGroup.STB_CHANNELS, KeyGroup.STB_COLOR)
-            )
-        )
-        assertEquals(
-            DeckTab.DECK,
-            DeckUiFormat.defaultTabForGroups(
-                listOf(KeyGroup.POWER, KeyGroup.NAVIGATION, KeyGroup.VOLUME, KeyGroup.MEDIA)
-            )
-        )
-
+    fun displayNamePreferenceAndStbColorRow() {
         val d1 = DeviceId("d1")
         val adbSerial = DeviceRecord(
             d1,

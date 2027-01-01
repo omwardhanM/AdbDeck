@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -60,7 +61,7 @@ class KeyInjector(
         data object Empty : DequeueResult
         data object Skip : DequeueResult
         data class ShellCommand(val line: String) : DequeueResult
-        data class AgentCommand(val lines: List<String>) : DequeueResult
+        data class AgentCommand(val lines: List<String>, val sourceItem: QueueItem? = null) : DequeueResult
         data class ExecCommand(val command: String) : DequeueResult
     }
 
@@ -74,7 +75,7 @@ class KeyInjector(
         runConsumerLoop()
     }
 
-    suspend fun enqueueKey(input: KeyInput, mode: PressMode = PressMode.TAP) {
+    suspend fun enqueueKey(input: KeyInput, mode: PressMode = PressMode.TAP): Boolean {
         val coalescible = input is KeyInput.Standard && input.key.isCoalescible
         val item = when (mode) {
             PressMode.TAP -> QueueItem.KeyTap(
@@ -84,19 +85,19 @@ class KeyInjector(
             )
             PressMode.LONG_PRESS -> QueueItem.KeyLongPress(code = input.code)
         }
-        enqueue(item)
+        return enqueue(item)
     }
 
-    suspend fun keyDown(input: KeyInput) {
+    suspend fun keyDown(input: KeyInput): Boolean {
         repeatJobs.remove(input.code)?.cancel()
         val coalescible = input is KeyInput.Standard && input.key.isCoalescible
         val repeatable = input is KeyInput.Standard && input.key.isRepeatable
-        if (connection.isInputAgentActive) {
+        val accepted = if (connection.isInputAgentActive) {
             enqueue(QueueItem.KeyDown(code = input.code))
         } else {
             enqueue(QueueItem.KeyTap(code = input.code, coalescible = coalescible, isRepeat = false))
         }
-        if (!repeatable) return
+        if (!accepted || !repeatable) return accepted
 
         val job = scope.launch(start = CoroutineStart.LAZY) {
             delay(config.repeatInitialDelayMs)
@@ -113,35 +114,41 @@ class KeyInjector(
         }
         if (closed.get()) {
             job.cancel()
-            return
+            return false
         }
         repeatJobs.put(input.code, job)?.cancel()
+        if (closed.get()) {
+            repeatJobs.remove(input.code, job)
+            job.cancel()
+            return false
+        }
         job.start()
+        return true
     }
 
-    suspend fun keyUp(input: KeyInput) {
+    suspend fun keyUp(input: KeyInput): Boolean {
         repeatJobs.remove(input.code)?.cancel()
-        queueMutex.withLock {
+        val useAgent = connection.isInputAgentActive
+        val accepted = queueMutex.withLock {
             queue.removeAll { it is QueueItem.KeyTap && it.isRepeat && it.code == input.code }
-            if (connection.isInputAgentActive) {
-                queue.addLast(QueueItem.KeyUp(code = input.code))
+            if (useAgent && !closed.get()) {
+                if (queue.size < MAX_QUEUE_SIZE) queue.addLast(QueueItem.KeyUp(code = input.code))
+                !closed.get()
+            } else {
+                !closed.get()
             }
         }
-        if (connection.isInputAgentActive) wakeSignal.trySend(Unit)
+        if (useAgent && accepted) wakeSignal.trySend(Unit)
+        return accepted
     }
 
-    suspend fun enqueueText(text: String, submit: Boolean = false) {
-        if (text.isEmpty() && !submit) return
-        enqueue(QueueItem.Text(text = text, submit = submit))
+    suspend fun enqueueText(text: String, submit: Boolean = false): Boolean {
+        if (text.isEmpty() && !submit) return true
+        return enqueue(QueueItem.Text(text = text, submit = submit))
     }
 
-    suspend fun enqueueLaunch(target: LaunchTarget) {
+    suspend fun enqueueLaunch(target: LaunchTarget): Boolean =
         enqueue(QueueItem.Launch(target = target))
-    }
-
-    suspend fun enqueueShellLine(commandLine: String) {
-        enqueue(QueueItem.RawShell(commandLine = commandLine))
-    }
 
     fun close() {
         if (!closed.compareAndSet(false, true)) return
@@ -151,18 +158,25 @@ class KeyInjector(
         wakeSignal.close()
     }
 
-    private suspend fun enqueue(item: QueueItem) {
-        queueMutex.withLock {
+    private suspend fun enqueue(item: QueueItem): Boolean {
+        val added = queueMutex.withLock {
+            if (closed.get() || queue.size >= MAX_QUEUE_SIZE) return@withLock false
             queue.addLast(item)
+            true
         }
-        wakeSignal.trySend(Unit)
+        if (added) wakeSignal.trySend(Unit)
+        return added
     }
 
     private suspend fun enqueueIfRepeatNotBacklogged(item: QueueItem.KeyTap) {
+        val active = currentCoroutineContext().isActive
         var added = false
         queueMutex.withLock {
-            val alreadyPending = queue.count { it is QueueItem.KeyTap && it.isRepeat && it.code == item.code }
-            if (alreadyPending == 0) {
+            if (!active || closed.get() || repeatJobs[item.code] == null || queue.size >= MAX_QUEUE_SIZE) {
+                return@withLock
+            }
+            val alreadyPending = queue.any { it is QueueItem.KeyTap && it.isRepeat && it.code == item.code }
+            if (!alreadyPending) {
                 queue.addLast(item)
                 added = true
             }
@@ -179,15 +193,30 @@ class KeyInjector(
                     is DequeueResult.AgentCommand -> {
                         val startMs = clock.nowMs()
                         var result: Result<Unit> = Result.success(Unit)
-                        for (line in next.lines) {
+                        var failedIndex = -1
+                        for ((idx, line) in next.lines.withIndex()) {
                             result = connection.writeAgentLine(line)
-                            if (result.isFailure) break
+                            if (result.isFailure) {
+                                failedIndex = idx
+                                break
+                            }
                         }
                         val elapsedMs = (clock.nowMs() - startMs).coerceAtLeast(0L)
                         if (result.isSuccess) {
                             if (!closed.get()) onLatencyMs(elapsedMs)
                         } else if (connection.isOpen && !closed.get()) {
-                            // Agent exited cleanly or died; let subsequent items fall back to shell.
+                            // Agent died mid-command: re-run remaining items over fallback shell stream.
+                            val fallback = next.sourceItem
+                            if (fallback != null && failedIndex >= 0) {
+                                val fallbackItem = if (failedIndex > 0 && fallback is QueueItem.Text && fallback.submit) {
+                                    QueueItem.KeyTap(RemoteKey.ENTER.code, coalescible = false, isRepeat = false)
+                                } else {
+                                    fallback
+                                }
+                                queueMutex.withLock {
+                                    if (!closed.get()) queue.addFirst(fallbackItem)
+                                }
+                            }
                             continue
                         }
                     }
@@ -237,7 +266,7 @@ class KeyInjector(
                 is QueueItem.KeyTap -> {
                     if (useAgent) {
                         val cmd = if (first.isRepeat) "R ${first.code}" else "T ${first.code}"
-                        DequeueResult.AgentCommand(listOf(cmd))
+                        DequeueResult.AgentCommand(listOf(cmd), sourceItem = first)
                     } else {
                         val line = if (capabilities.multiKeyEvent && first.coalescible) {
                             val codes = mutableListOf(first.code)
@@ -264,7 +293,7 @@ class KeyInjector(
                 }
                 is QueueItem.KeyLongPress -> {
                     if (useAgent) {
-                        DequeueResult.AgentCommand(listOf("L ${first.code}"))
+                        DequeueResult.AgentCommand(listOf("L ${first.code}"), sourceItem = first)
                     } else {
                         val line = AdbProtocol.buildKeyEventCommand(
                             useCmdInput = capabilities.cmdInput,
@@ -283,7 +312,7 @@ class KeyInjector(
                             }
                             if (first.submit) add("T ${RemoteKey.ENTER.code}")
                         }
-                        if (lines.isEmpty()) DequeueResult.Skip else DequeueResult.AgentCommand(lines)
+                        if (lines.isEmpty()) DequeueResult.Skip else DequeueResult.AgentCommand(lines, sourceItem = first)
                     } else {
                         val built = AdbProtocol.buildShellTextCommands(
                             text = first.text,
@@ -322,5 +351,6 @@ class KeyInjector(
 
     private companion object {
         const val MAX_COALESCED_KEYS = 8
+        const val MAX_QUEUE_SIZE = 256
     }
 }

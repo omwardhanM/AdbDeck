@@ -341,11 +341,14 @@ class FakeAdbdIntegrationTest {
                 // Verify keyDown/keyUp stops repeating promptly
                 val countBefore = fake.receivedKeyLines.size
                 injector.keyDown(KeyInput.Standard(RemoteKey.VOLUME_UP))
-                delay(180L)
+                withTimeout(2_000L) {
+                    while (fake.receivedKeyLines.size <= countBefore) delay(15L)
+                }
                 injector.keyUp(KeyInput.Standard(RemoteKey.VOLUME_UP))
+                delay(40L) // allow any in-flight write started before keyUp to land
                 val countAtRelease = fake.receivedKeyLines.size
                 assertTrue(countAtRelease > countBefore)
-                delay(150L)
+                delay(160L)
                 assertEquals(countAtRelease, fake.receivedKeyLines.size)
             } finally {
                 injector.close()

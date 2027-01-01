@@ -20,7 +20,7 @@ val hasReleaseSigning = !ksPath.isNullOrBlank() &&
     !ksAlias.isNullOrBlank() &&
     !ksKeyPass.isNullOrBlank()
 
-val baseVersionCode = 3
+val baseVersionCode = 4
 
 android {
     namespace = "io.github.omwardhanm.adbdeck"
@@ -31,7 +31,7 @@ android {
         minSdk = 24
         targetSdk = 36
         versionCode = baseVersionCode
-        versionName = "1.0.2"
+        versionName = "1.0.3"
     }
 
     signingConfigs {
@@ -122,7 +122,6 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
-    implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.core)

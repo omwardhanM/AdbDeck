@@ -33,20 +33,16 @@ class KeepAliveService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_DISCONNECT -> {
+                desiredRunning = false
                 disconnectCallback?.get()?.invoke()
-                stopSelfCleanly()
-                return START_NOT_STICKY
-            }
-            ACTION_STOP -> {
-                stopSelfCleanly()
+                stopSelfCleanly(startId)
                 return START_NOT_STICKY
             }
             ACTION_SYNC -> {
                 val title = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "AdbDeck" }
-                val subtitle = intent.getStringExtra(EXTRA_SUBTITLE).orEmpty().ifBlank { "Connected" }
-                val minimal = intent.getBooleanExtra(EXTRA_MINIMAL, true)
-                ensureChannels()
-                val notification = buildNotification(title, subtitle, minimal)
+                val subtitle = intent.getStringExtra(EXTRA_SUBTITLE).orEmpty().ifBlank { "Active" }
+                ensureChannel()
+                val notification = buildNotification(title, subtitle)
                 val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
                 } else {
@@ -56,21 +52,27 @@ class KeepAliveService : Service() {
                 try {
                     ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
                 } catch (_: IllegalStateException) {
-                    stopSelfCleanly()
+                    stopSelfCleanly(startId)
+                    return START_NOT_STICKY
                 } catch (_: SecurityException) {
-                    stopSelfCleanly()
+                    stopSelfCleanly(startId)
+                    return START_NOT_STICKY
+                }
+                if (!desiredRunning) {
+                    stopSelfCleanly(startId)
                 }
                 return START_NOT_STICKY
             }
             else -> {
-                stopSelfCleanly()
+                stopSelfCleanly(startId)
                 return START_NOT_STICKY
             }
         }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        stopSelfCleanly()
+        desiredRunning = false
+        stopSelfCleanly(null)
         super.onTaskRemoved(rootIntent)
     }
 
@@ -79,15 +81,19 @@ class KeepAliveService : Service() {
         super.onDestroy()
     }
 
-    private fun stopSelfCleanly() {
+    private fun stopSelfCleanly(startId: Int?) {
         isRunning = false
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        if (startId != null) stopSelf(startId) else stopSelf()
     }
 
-    private fun ensureChannels() {
+    private fun ensureChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(NotificationManager::class.java) ?: return
+        // Clean up legacy minimal channel removed in v1.0.3.
+        if (manager.getNotificationChannel(LEGACY_CHANNEL_MINIMAL) != null) {
+            manager.deleteNotificationChannel(LEGACY_CHANNEL_MINIMAL)
+        }
         if (manager.getNotificationChannel(CHANNEL_VISIBLE) == null) {
             manager.createNotificationChannel(
                 NotificationChannel(
@@ -102,28 +108,12 @@ class KeepAliveService : Service() {
                 }
             )
         }
-        if (manager.getNotificationChannel(CHANNEL_MINIMAL) == null) {
-            manager.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_MINIMAL,
-                    "Background connection (minimal)",
-                    NotificationManager.IMPORTANCE_MIN
-                ).apply {
-                    description = "Lowest-visibility notification used to keep connections alive."
-                    setShowBadge(false)
-                    enableVibration(false)
-                    setSound(null, null)
-                }
-            )
-        }
     }
 
     private fun buildNotification(
         title: String,
-        subtitle: String,
-        minimal: Boolean
+        subtitle: String
     ): Notification {
-        val channelId = if (minimal) CHANNEL_MINIMAL else CHANNEL_VISIBLE
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -143,7 +133,7 @@ class KeepAliveService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        return NotificationCompat.Builder(this, channelId)
+        return NotificationCompat.Builder(this, CHANNEL_VISIBLE)
             .setSmallIcon(R.drawable.ic_stat_adbdeck)
             .setContentTitle(title)
             .setContentText(subtitle)
@@ -151,32 +141,29 @@ class KeepAliveService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
-            .setPriority(if (minimal) NotificationCompat.PRIORITY_MIN else NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .apply {
-                if (!minimal) {
-                    addAction(0, "Disconnect", disconnectPending)
-                }
-            }
+            .addAction(0, "Disconnect", disconnectPending)
             .build()
     }
 
     companion object {
         private const val NOTIFICATION_ID = 1002
         private const val CHANNEL_VISIBLE = "adbdeck_keep_alive_visible"
-        private const val CHANNEL_MINIMAL = "adbdeck_keep_alive_minimal"
+        private const val LEGACY_CHANNEL_MINIMAL = "adbdeck_keep_alive_minimal"
         private const val ACTION_SYNC = "io.github.omwardhanm.adbdeck.action.KEEP_ALIVE_SYNC"
-        private const val ACTION_STOP = "io.github.omwardhanm.adbdeck.action.KEEP_ALIVE_STOP"
         private const val ACTION_DISCONNECT = "io.github.omwardhanm.adbdeck.action.KEEP_ALIVE_DISCONNECT"
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_SUBTITLE = "subtitle"
-        private const val EXTRA_MINIMAL = "minimal"
         private const val REQ_OPEN = 10
         private const val REQ_DISCONNECT = 11
 
         @Volatile
         private var isRunning: Boolean = false
+
+        @Volatile
+        private var desiredRunning: Boolean = false
 
         @Volatile
         private var appInForeground: Boolean = false
@@ -195,35 +182,37 @@ class KeepAliveService : Service() {
         fun sync(
             context: Context,
             title: String,
-            subtitle: String,
-            minimal: Boolean
+            subtitle: String
         ) {
             // Avoid API 31+ ForegroundServiceStartNotAllowedException when not already running.
             if (!isRunning && !appInForeground) return
+            desiredRunning = true
             val intent = Intent(context.applicationContext, KeepAliveService::class.java).apply {
                 action = ACTION_SYNC
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_SUBTITLE, subtitle)
-                putExtra(EXTRA_MINIMAL, minimal)
             }
             try {
                 ContextCompat.startForegroundService(context.applicationContext, intent)
             } catch (_: IllegalStateException) {
-                // System blocked FGS start from background.
+                desiredRunning = false
             } catch (_: SecurityException) {
-                // Defensive guard against vendor ROM restrictions.
+                desiredRunning = false
             }
         }
 
         fun stop(context: Context) {
-            if (!isRunning) return
+            val wasDesired = desiredRunning
+            desiredRunning = false
+            if (!isRunning && !wasDesired) return
             val appCtx = context.applicationContext
-            try {
-                appCtx.stopService(Intent(appCtx, KeepAliveService::class.java))
-            } catch (_: Throwable) {
-                // Already stopped.
+            if (isRunning) {
+                try {
+                    appCtx.stopService(Intent(appCtx, KeepAliveService::class.java))
+                } catch (_: Exception) {
+                    // Already stopped.
+                }
             }
-            isRunning = false
         }
     }
 }

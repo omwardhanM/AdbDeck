@@ -109,6 +109,9 @@ class ProtoWriter {
             while (true) {
                 val b = input.read()
                 if (b < 0) return if (shift == 0) null else throw EOFException("Truncated varint")
+                if (shift == 28 && (b and 0x70) != 0) {
+                    throw IOException("Malformed varint (>32 bits)")
+                }
                 result = result or ((b and 0x7F) shl shift)
                 if ((b and 0x80) == 0) return result
                 shift += 7
@@ -146,10 +149,11 @@ class ProtoReader(private val data: ByteArray) {
     }
 
     fun readBytes(): ByteArray {
-        val len = readVarint().toInt()
-        if (len < 0 || pos + len > data.size) {
-            throw IOException("Invalid length-delimited field length: $len")
+        val lenLong = readVarint()
+        if (lenLong < 0L || lenLong > (data.size - pos).toLong()) {
+            throw IOException("Invalid length-delimited field length: $lenLong")
         }
+        val len = lenLong.toInt()
         return data.copyOfRange(pos, pos + len).also { pos += len }
     }
 
@@ -159,12 +163,18 @@ class ProtoReader(private val data: ByteArray) {
         when (wireType) {
             ProtoWriter.WIRE_VARINT -> readVarint()
             ProtoWriter.WIRE_64BIT -> {
-                if (pos + 8 > data.size) throw EOFException("Truncated 64-bit field")
+                if (data.size - pos < 8) throw EOFException("Truncated 64-bit field")
                 pos += 8
             }
-            ProtoWriter.WIRE_LEN_DELIMITED -> readBytes()
+            ProtoWriter.WIRE_LEN_DELIMITED -> {
+                val lenLong = readVarint()
+                if (lenLong < 0L || lenLong > (data.size - pos).toLong()) {
+                    throw IOException("Invalid length-delimited field length: $lenLong")
+                }
+                pos += lenLong.toInt()
+            }
             ProtoWriter.WIRE_32BIT -> {
-                if (pos + 4 > data.size) throw EOFException("Truncated 32-bit field")
+                if (data.size - pos < 4) throw EOFException("Truncated 32-bit field")
                 pos += 4
             }
             else -> throw IOException("Unsupported protobuf wire type: $wireType")

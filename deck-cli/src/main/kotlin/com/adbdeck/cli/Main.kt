@@ -35,6 +35,9 @@ import org.conscrypt.Conscrypt
 import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
 import java.security.Provider
 import java.security.SecureRandom
 import java.util.Collections
@@ -42,6 +45,36 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
+
+private fun writeAtomicOwnerOnly(target: File, bytes: ByteArray, ownerOnly: Boolean) {
+    val parent = target.parentFile ?: error("No parent directory for ${target.path}")
+    parent.mkdirs()
+    val tmpPath = try {
+        if (ownerOnly) {
+            Files.createTempFile(
+                parent.toPath(),
+                "${target.name}.",
+                ".tmp",
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
+            )
+        } else {
+            Files.createTempFile(parent.toPath(), "${target.name}.", ".tmp")
+        }
+    } catch (_: UnsupportedOperationException) {
+        Files.createTempFile(parent.toPath(), "${target.name}.", ".tmp")
+    }
+    try {
+        Files.write(tmpPath, bytes)
+        try {
+            Files.move(tmpPath, target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: java.io.IOException) {
+            Files.move(tmpPath, target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    } catch (e: Exception) {
+        Files.deleteIfExists(tmpPath)
+        throw e
+    }
+}
 
 private class FileKeyStore(private val dir: File) : KeyStoreProvider {
     private val priv get() = File(dir, "adbkey.pk8")
@@ -51,11 +84,8 @@ private class FileKeyStore(private val dir: File) : KeyStoreProvider {
         return StoredKeyPair(priv.readBytes(), pub.readBytes())
     }
     override fun save(pair: StoredKeyPair) {
-        dir.mkdirs()
-        priv.writeBytes(pair.privatePkcs8)
-        priv.setReadable(false, false); priv.setReadable(true, true)
-        priv.setWritable(false, false); priv.setWritable(true, true)
-        pub.writeBytes(pair.publicX509)
+        writeAtomicOwnerOnly(priv, pair.privatePkcs8, ownerOnly = true)
+        writeAtomicOwnerOnly(pub, pair.publicX509, ownerOnly = false)
     }
 }
 
@@ -67,19 +97,15 @@ private class FileCertStore(private val dir: File) : CertificateStoreProvider {
         return StoredCertificatePair(key.readBytes(), cert.readBytes())
     }
     override fun save(pair: StoredCertificatePair) {
-        dir.mkdirs()
-        key.writeBytes(pair.privatePkcs8)
-        key.setReadable(false, false); key.setReadable(true, true)
-        key.setWritable(false, false); key.setWritable(true, true)
-        cert.writeBytes(pair.certificateDer)
+        writeAtomicOwnerOnly(key, pair.privatePkcs8, ownerOnly = true)
+        writeAtomicOwnerOnly(cert, pair.certificateDer, ownerOnly = false)
     }
 }
 
 private class FileTextStorage(private val file: File) : TextStorage {
     override fun read(): String? = if (file.exists()) file.readText(Charsets.UTF_8) else null
     override fun write(content: String) {
-        file.parentFile?.mkdirs()
-        file.writeText(content, Charsets.UTF_8)
+        writeAtomicOwnerOnly(file, content.toByteArray(Charsets.UTF_8), ownerOnly = true)
     }
 }
 
@@ -99,15 +125,24 @@ private class ConscryptJvmKeyExporter : TlsKeyExporter {
             ?: error("Conscrypt exportKeyingMaterial returned null")
 }
 
-private fun detectLocalIpv4(): String? = try {
-    Collections.list(NetworkInterface.getNetworkInterfaces())
-        .filter { it.isUp && !it.isLoopback }
-        .flatMap { Collections.list(it.inetAddresses) }
-        .filterIsInstance<Inet4Address>()
-        .firstOrNull { !it.isLoopbackAddress && it.isSiteLocalAddress }
-        ?.hostAddress
-} catch (_: Exception) {
-    null
+private fun detectLocalIpv4(): String? {
+    val ifaces = try {
+        Collections.list(NetworkInterface.getNetworkInterfaces())
+    } catch (_: Exception) {
+        return null
+    }
+    for (iface in ifaces) {
+        try {
+            if (!iface.isUp || iface.isLoopback) continue
+            val match = Collections.list(iface.inetAddresses)
+                .filterIsInstance<Inet4Address>()
+                .firstOrNull { !it.isLoopbackAddress && it.isSiteLocalAddress }
+            if (match != null) return match.hostAddress
+        } catch (_: Exception) {
+            continue
+        }
+    }
+    return null
 }
 
 private fun parseProtocolArg(raw: String?): DeviceProtocol? = when (raw?.lowercase()) {
@@ -141,6 +176,9 @@ fun main() = runBlocking {
         cryptoRef = cryptoRef
     )
     engine.start()
+    Runtime.getRuntime().addShutdownHook(Thread {
+        runBlocking { runCatching { engine.shutdown() } }
+    })
 
     val eventScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     eventScope.launch {
@@ -226,10 +264,13 @@ fun main() = runBlocking {
             "pair" -> {
                 val code = parts.getOrNull(1)
                 val activeId = engine.state.value.activeDeviceId
+                val rawPort = parts.getOrNull(2)
+                val pairingPort = rawPort?.toIntOrNull()
                 if (code == null || activeId == null) {
                     println("Usage: pair <code> [pairingPort] (with an active device)")
+                } else if (rawPort != null && (pairingPort == null || pairingPort !in 1..65535)) {
+                    println("Error: pairingPort must be 1..65535")
                 } else {
-                    val pairingPort = parts.getOrNull(2)?.toIntOrNull()
                     engine.submitPairingSecret(activeId, PairingSecret(code, pairingPort))
                         .onFailure { println("Error: ${it.message}") }
                 }
@@ -277,7 +318,11 @@ fun main() = runBlocking {
                 if (key == null) println("Unknown RemoteKey: $name")
                 else engine.sendKey(key, mode).onFailure { println("Error: ${it.message}") }
             }
-            "t" -> engine.sendText(trimmed.removePrefix(parts[0]).trimStart()).onFailure { println("Error: ${it.message}") }
+            "t" -> {
+                val text = trimmed.removePrefix(parts[0]).trimStart()
+                if (text.isEmpty()) println("Usage: t <text>")
+                else engine.sendText(text).onFailure { println("Error: ${it.message}") }
+            }
             "apps" -> engine.listInstalledApps()
                 .onSuccess { apps -> apps.forEach { println("  ${it.componentName ?: it.packageName}") } }
                 .onFailure { println("Error: ${it.message}") }
@@ -292,15 +337,22 @@ fun main() = runBlocking {
             "bench" -> {
                 val count = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(1, 200) ?: 20
                 val start = System.currentTimeMillis()
-                repeat(count) {
-                    engine.sendKey(RemoteKey.DPAD_RIGHT).onFailure {
-                        println("Error: ${it.message}")
-                        return@repeat
+                var sent = 0
+                var failed = false
+                for (i in 0 until count) {
+                    val res = engine.sendKey(RemoteKey.DPAD_RIGHT)
+                    if (res.isFailure) {
+                        println("Error: ${res.exceptionOrNull()?.message}")
+                        failed = true
+                        break
                     }
+                    sent++
                 }
-                delay(150L)
-                val status = engine.state.value.activeDevice?.status as? ConnectionStatus.Connected
-                println("Dispatched $count taps in ${System.currentTimeMillis() - start}ms (last RTT=${status?.lastLatencyMs ?: "?"}ms)")
+                if (!failed) {
+                    delay(150L)
+                    val status = engine.state.value.activeDevice?.status as? ConnectionStatus.Connected
+                    println("Dispatched $sent taps in ${System.currentTimeMillis() - start}ms (last RTT=${status?.lastLatencyMs ?: "?"}ms)")
+                }
             }
             else -> println("Unknown command '$cmd'. Type 'help'.")
         }

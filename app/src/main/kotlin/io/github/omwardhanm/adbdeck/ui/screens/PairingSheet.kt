@@ -32,6 +32,7 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -40,7 +41,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -53,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import io.github.omwardhanm.adbdeck.state.DeckUiFormat
 import io.github.omwardhanm.adbdeck.state.PairingSheetState
 import com.adbdeck.core.model.PairingChallenge
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -71,10 +76,12 @@ fun PairingSheet(
         mutableStateOf((pairing.challenge as? PairingChallenge.EnterWirelessPin)?.pairingPort?.toString().orEmpty())
     }
     val focusRequester = remember { FocusRequester() }
+    val portFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(pairing.challenge) {
+    LaunchedEffect(pairing.deviceId, pairing.challenge) {
         if (pairing.challenge !is PairingChallenge.ConfirmOnDevice) {
-            focusRequester.requestFocus()
+            delay(120L)
+            runCatching { focusRequester.requestFocus() }
         }
     }
 
@@ -117,9 +124,11 @@ fun PairingSheet(
                         textAlign = TextAlign.Center
                     )
                     ExpressiveCodeSlots(
+                        resetKey = pairing.deviceId to challenge,
                         code = code,
                         length = challenge.length,
                         focusRequester = focusRequester,
+                        fieldLabel = "Hex pairing code",
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.Characters,
                             keyboardType = KeyboardType.Ascii,
@@ -139,22 +148,24 @@ fun PairingSheet(
                         textAlign = TextAlign.Center
                     )
                     ExpressiveCodeSlots(
+                        resetKey = pairing.deviceId to challenge,
                         code = code,
                         length = challenge.length,
                         focusRequester = focusRequester,
+                        fieldLabel = "Wireless pairing PIN",
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Number,
                             imeAction = ImeAction.Next
                         ),
                         sanitizer = { DeckUiFormat.sanitizeNumericPin(it, challenge.length) },
                         onValueChange = { code = it },
-                        onDone = { onSubmit(code, portInput) }
+                        onDone = { runCatching { portFocusRequester.requestFocus() } }
                     )
                     OutlinedTextField(
                         value = portInput,
                         onValueChange = { portInput = it.filter(Char::isDigit).take(5) },
                         label = { Text("Pairing port") },
-                        placeholder = { Text("e.g. 37891", fontFamily = FontFamily.Monospace) },
+                        placeholder = { Text("37891", fontFamily = FontFamily.Monospace) },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         keyboardOptions = KeyboardOptions(
@@ -162,7 +173,9 @@ fun PairingSheet(
                             imeAction = ImeAction.Done
                         ),
                         keyboardActions = KeyboardActions(onDone = { onSubmit(code, portInput) }),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(portFocusRequester)
                     )
                 }
             }
@@ -211,68 +224,73 @@ fun PairingSheet(
 
 @Composable
 private fun ExpressiveCodeSlots(
+    resetKey: Any,
     code: String,
     length: Int,
     focusRequester: FocusRequester,
+    fieldLabel: String,
     keyboardOptions: KeyboardOptions,
     sanitizer: (String) -> String,
     onValueChange: (String) -> Unit,
     onDone: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    val textState = rememberTextFieldState(initialText = code)
+    key(resetKey) {
+        val textState = rememberTextFieldState(initialText = code)
 
-    LaunchedEffect(code) {
-        if (textState.text.toString() != code) {
-            textState.edit { replace(0, this.length, code) }
+        LaunchedEffect(code) {
+            if (textState.text.toString() != code) {
+                textState.edit { replace(0, this.length, code) }
+            }
         }
-    }
-    LaunchedEffect(textState) {
-        snapshotFlow { textState.text.toString() }.collect { current ->
-            onValueChange(current)
+        LaunchedEffect(textState) {
+            snapshotFlow { textState.text.toString() }.collect { current ->
+                onValueChange(current)
+            }
         }
-    }
 
-    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        BasicTextField(
-            state = textState,
-            lineLimits = TextFieldLineLimits.SingleLine,
-            inputTransformation = InputTransformation {
-                val filtered = sanitizer(asCharSequence().toString())
-                if (filtered != asCharSequence().toString()) {
-                    replace(0, this.length, filtered)
-                }
-            },
-            textStyle = TextStyle(color = cs.surfaceContainerLow.copy(alpha = 0f), fontSize = 1.sp),
-            cursorBrush = SolidColor(cs.surfaceContainerLow.copy(alpha = 0f)),
-            keyboardOptions = keyboardOptions,
-            onKeyboardAction = { onDone() },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(58.dp)
-                .focusRequester(focusRequester)
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            for (i in 0 until length) {
-                val ch = code.getOrNull(i)?.toString().orEmpty()
-                val active = i == code.length
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (ch.isNotEmpty()) cs.primaryContainer else cs.surfaceContainerHighest,
-                    border = if (active) BorderStroke(2.dp, cs.primary) else null,
-                    modifier = Modifier.weight(1f).height(58.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = ch,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            color = if (ch.isNotEmpty()) cs.onPrimaryContainer else cs.onSurface
-                        )
+        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            BasicTextField(
+                state = textState,
+                lineLimits = TextFieldLineLimits.SingleLine,
+                inputTransformation = InputTransformation {
+                    val filtered = sanitizer(asCharSequence().toString())
+                    if (filtered != asCharSequence().toString()) {
+                        replace(0, this.length, filtered)
+                    }
+                },
+                textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
+                cursorBrush = SolidColor(Color.Transparent),
+                keyboardOptions = keyboardOptions,
+                onKeyboardAction = { onDone() },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(58.dp)
+                    .focusRequester(focusRequester)
+                    .semantics { contentDescription = fieldLabel }
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                for (i in 0 until length) {
+                    val ch = code.getOrNull(i)?.toString().orEmpty()
+                    val active = i == code.length
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (ch.isNotEmpty()) cs.primaryContainer else cs.surfaceContainerHighest,
+                        border = if (active) BorderStroke(2.dp, cs.primary) else null,
+                        modifier = Modifier.weight(1f).height(58.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = ch,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = if (ch.isNotEmpty()) cs.onPrimaryContainer else cs.onSurface
+                            )
+                        }
                     }
                 }
             }

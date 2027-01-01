@@ -1,6 +1,7 @@
 package com.adbdeck.adb
 
 import com.adbdeck.core.model.AppEntry
+import com.adbdeck.core.model.DeckError
 import com.adbdeck.core.model.DeviceCapabilities
 import com.adbdeck.core.model.LaunchTarget
 import com.adbdeck.core.model.PowerState
@@ -151,11 +152,23 @@ object AdbAppInspector {
     ): Result<List<AppEntry>> {
         if (capabilities.leanbackQuery) {
             val leanback = connection.exec(LEANBACK_QUERY_COMMAND, timeoutMs = timeoutMs)
+            leanback.onFailure { err ->
+                val deckErr = (err as? AdbDeckException)?.error
+                if (!connection.isOpen || deckErr is DeckError.StreamClosed || deckErr is DeckError.Timeout) {
+                    return Result.failure(err)
+                }
+            }
             leanback.getOrNull()?.let { res ->
                 val entries = parseActivities(res.stdout)
                 if (entries.isNotEmpty()) return Result.success(entries)
             }
             val launcher = connection.exec(LAUNCHER_QUERY_COMMAND, timeoutMs = timeoutMs)
+            launcher.onFailure { err ->
+                val deckErr = (err as? AdbDeckException)?.error
+                if (!connection.isOpen || deckErr is DeckError.StreamClosed || deckErr is DeckError.Timeout) {
+                    return Result.failure(err)
+                }
+            }
             launcher.getOrNull()?.let { res ->
                 val entries = parseActivities(res.stdout)
                 if (entries.isNotEmpty()) return Result.success(entries)
@@ -171,6 +184,7 @@ object AdbAppInspector {
         timeoutMs: Long = 3_000L
     ): Result<PowerState> =
         connection.exec(POWER_STATE_COMMAND, timeoutMs = timeoutMs).map { res ->
-            parsePowerState(res.stdout)
+            if (res.stdout.isBlank() && res.exitCode != 0) PowerState.UNKNOWN
+            else parsePowerState(res.stdout)
         }
 }

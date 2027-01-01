@@ -49,57 +49,63 @@ object DeviceRegistryMerger {
             }
 
         val dedupedLive = deduplicateLive(normalizedInput)
+        val liveByKey = dedupedLive.associateBy { liveKey(it) }
+        val liveByProtoPortName = dedupedLive
+            .filter { it.serviceName.isNotBlank() }
+            .groupBy { Triple(it.protocol, it.port, it.serviceName) }
+        val tlsByName = dedupedLive
+            .filter { it.protocol == DeviceProtocol.ADB_TLS && it.serviceName.isNotBlank() }
+            .groupBy { it.serviceName }
         val matchedLiveKeys = hashSetOf<String>()
         val updatedSaved = mutableListOf<DeviceRecord>()
 
         val mergedSaved = savedDevices.map { saved ->
             val status = statuses[saved.id] ?: ConnectionStatus.Disconnected
             val isConnected = status is ConnectionStatus.Connected
-            val match = findMatchingEndpoint(saved, dedupedLive)
+            val match = findMatchingEndpoint(saved, isConnected, liveByKey, liveByProtoPortName, tlsByName)
             if (match != null) {
                 matchedLiveKeys.add(liveKey(match))
             }
 
-            // Never rewrite the host of a live connected device from mDNS drift.
+            // Never rewrite the host/port of a live connected device from mDNS drift.
             val resolvedHost = if (!isConnected && match != null) match.host else saved.endpoint.host
-            val resolvedPairingPort = match?.pairingPort ?: saved.endpoint.pairingPort
-            val resolvedFriendly = if (match != null) {
-                chooseBetterName(saved.friendlyName, match.serviceName, saved.endpoint.host)
+            val resolvedPort = if (!isConnected && match != null && saved.endpoint.protocol == DeviceProtocol.ADB_TLS) {
+                match.port
+            } else {
+                saved.endpoint.port
+            }
+            val resolvedPairingPort = if (!isConnected) match?.pairingPort ?: saved.endpoint.pairingPort else saved.endpoint.pairingPort
+            val resolvedFriendly = if (!isConnected && match != null) {
+                chooseBetterName(saved.friendlyName, match.serviceName, match.host)
             } else {
                 saved.friendlyName
             }
             val resolvedNsdName = saved.nsdServiceName ?: match?.serviceName?.takeIf {
-                match.source != DiscoverySource.SUBNET_PROBE && it != match.host
+                match.source != DiscoverySource.SUBNET_PROBE && it.isNotBlank() && it != match.host
             }
 
+            val updatedRecord = saved.copy(
+                endpoint = saved.endpoint.copy(
+                    host = resolvedHost,
+                    port = resolvedPort,
+                    pairingPort = resolvedPairingPort
+                ),
+                friendlyName = resolvedFriendly,
+                nsdServiceName = resolvedNsdName
+            )
             if (resolvedHost != saved.endpoint.host ||
+                resolvedPort != saved.endpoint.port ||
                 resolvedPairingPort != saved.endpoint.pairingPort ||
                 resolvedFriendly != saved.friendlyName ||
                 resolvedNsdName != saved.nsdServiceName
             ) {
-                updatedSaved.add(
-                    saved.copy(
-                        endpoint = saved.endpoint.copy(
-                            host = resolvedHost,
-                            pairingPort = resolvedPairingPort
-                        ),
-                        friendlyName = resolvedFriendly,
-                        nsdServiceName = resolvedNsdName
-                    )
-                )
+                updatedSaved.add(updatedRecord)
             }
 
             val isOnline = isConnected || (match?.isReachable == true)
 
             DeviceState(
-                device = saved.copy(
-                    endpoint = saved.endpoint.copy(
-                        host = resolvedHost,
-                        pairingPort = resolvedPairingPort
-                    ),
-                    friendlyName = resolvedFriendly,
-                    nsdServiceName = resolvedNsdName
-                ),
+                device = updatedRecord,
                 status = status,
                 isOnline = isOnline,
                 powerState = powerStates[saved.id] ?: PowerState.UNKNOWN,
@@ -123,7 +129,8 @@ object DeviceRegistryMerger {
         dedupedLive
             .filter { it.source == DiscoverySource.MDNS_ATV_REMOTE2 && !isGenericDeviceName(it.serviceName, it.host) }
             .forEach { atvNamesByHost.putIfAbsent(it.host, it.serviceName.trim()) }
-        savedDevices
+        mergedSaved
+            .map { it.device }
             .filter { it.endpoint.protocol == DeviceProtocol.ATV_V2 && !isGenericDeviceName(it.displayName, it.endpoint.host) }
             .forEach { atvNamesByHost.putIfAbsent(it.endpoint.host, it.displayName.trim()) }
 
@@ -171,7 +178,8 @@ object DeviceRegistryMerger {
                     requiresTls = winner.requiresTls || other.requiresTls,
                     pairingPort = winner.pairingPort ?: other.pairingPort,
                     isReachable = winner.isReachable || other.isReachable,
-                    discoveredAtMs = maxOf(winner.discoveredAtMs, other.discoveredAtMs)
+                    discoveredAtMs = maxOf(winner.discoveredAtMs, other.discoveredAtMs),
+                    displayNameOverride = winner.displayNameOverride ?: other.displayNameOverride
                 )
             }
         }
@@ -180,22 +188,25 @@ object DeviceRegistryMerger {
 
     private fun findMatchingEndpoint(
         saved: DeviceRecord,
-        live: List<DiscoveredEndpoint>
+        isConnected: Boolean,
+        liveByKey: Map<String, DiscoveredEndpoint>,
+        liveByProtoPortName: Map<Triple<DeviceProtocol, Int, String>, List<DiscoveredEndpoint>>,
+        tlsByName: Map<String, List<DiscoveredEndpoint>>
     ): DiscoveredEndpoint? {
-        live.firstOrNull {
-            it.protocol == saved.endpoint.protocol &&
-                it.host == saved.endpoint.host &&
-                it.port == saved.endpoint.port
-        }?.let { return it }
+        liveByKey[saved.endpoint.key]?.let { return it }
+        if (isConnected) return null
 
-        if (!saved.nsdServiceName.isNullOrBlank()) {
+        val nsdName = saved.nsdServiceName
+        if (!nsdName.isNullOrBlank()) {
             // Only match by NSD name if unique among live endpoints to avoid colliding identical-model STBs.
-            val nameMatches = live.filter {
-                it.protocol == saved.endpoint.protocol &&
-                    it.serviceName == saved.nsdServiceName &&
-                    it.port == saved.endpoint.port
+            val nameMatches = liveByProtoPortName[Triple(saved.endpoint.protocol, saved.endpoint.port, nsdName)]
+            if (nameMatches != null && nameMatches.size == 1) return nameMatches[0]
+
+            // Android 11+ Wireless Debugging rotates its connect port on toggle/reboot.
+            if (saved.endpoint.protocol == DeviceProtocol.ADB_TLS) {
+                val tlsMatches = tlsByName[nsdName]
+                if (tlsMatches != null && tlsMatches.size == 1) return tlsMatches[0]
             }
-            if (nameMatches.size == 1) return nameMatches[0]
         }
         return null
     }

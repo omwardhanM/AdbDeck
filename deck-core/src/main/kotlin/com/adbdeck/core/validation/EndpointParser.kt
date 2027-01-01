@@ -10,6 +10,7 @@ sealed interface EndpointParseResult {
 
 object EndpointParser {
     private val HOSTNAME_LABEL_REGEX = Regex("^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
+    private val SCHEME_PREFIX_REGEX = Regex("^(?:tcp|adb|https?)://", RegexOption.IGNORE_CASE)
 
     fun detectProtocolFromPort(port: Int): DeviceProtocol? = when (port) {
         DeviceEndpoint.DEFAULT_ADB_PORT -> DeviceProtocol.ADB_TCP
@@ -32,11 +33,12 @@ object EndpointParser {
             return EndpointParseResult.Error("IP address or host name cannot contain spaces.")
         }
 
-        val withoutScheme = trimmed
-            .removePrefix("tcp://")
-            .removePrefix("adb://")
-            .removePrefix("http://")
-            .removePrefix("https://")
+        if (defaultPort !in 1..65535) {
+            return EndpointParseResult.Error("Default port must be between 1 and 65535.")
+        }
+
+        val schemeMatch = SCHEME_PREFIX_REGEX.find(trimmed)
+        val withoutScheme = (if (schemeMatch != null) trimmed.substring(schemeMatch.range.last + 1) else trimmed)
             .substringBefore("/")
 
         val host: String
@@ -90,7 +92,7 @@ object EndpointParser {
                 } else {
                     resolvedPort = inlinePort ?: DeviceEndpoint.DEFAULT_ATV_REMOTE_PORT
                     resolvedPairingPort = pairingPortOverride
-                        ?: (resolvedPort + 1).coerceAtMost(65535)
+                        ?: if (resolvedPort < 65535) resolvedPort + 1 else DeviceEndpoint.DEFAULT_ATV_PAIRING_PORT
                 }
             }
             DeviceProtocol.ADB_TLS -> {

@@ -8,22 +8,24 @@ import javax.crypto.spec.SecretKeySpec
  */
 object HkdfSha256 {
     private const val HASH_LEN = 32
+    private val ZERO_SALT = ByteArray(HASH_LEN)
 
     fun derive(
         ikm: ByteArray,
         info: ByteArray,
         length: Int,
-        salt: ByteArray = ByteArray(HASH_LEN)
+        salt: ByteArray = ZERO_SALT
     ): ByteArray {
         require(length in 1..(255 * HASH_LEN)) { "Invalid HKDF output length: $length" }
-        val prk = hmac(if (salt.isEmpty()) ByteArray(HASH_LEN) else salt, ikm)
+        val prk = hmac(if (salt.isEmpty()) ZERO_SALT else salt, ikm)
         val out = ByteArray(length)
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(prk, "HmacSHA256"))
         var t = ByteArray(0)
         var offset = 0
         var counter = 1
         while (offset < length) {
-            val mac = Mac.getInstance("HmacSHA256")
-            mac.init(SecretKeySpec(prk, "HmacSHA256"))
+            mac.reset()
             mac.update(t)
             mac.update(info)
             mac.update(counter.toByte())

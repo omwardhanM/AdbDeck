@@ -34,7 +34,12 @@ class UiPrefs(context: Context) {
         HashSet(prefs.getStringSet(KEY_SEEN_NEARBY, emptySet()) ?: emptySet())
 
     fun saveSeenNearbyKeys(keys: Set<String>) {
-        prefs.edit { putStringSet(KEY_SEEN_NEARBY, HashSet(keys)) }
+        val bounded = if (keys.size > MAX_SEEN_NEARBY_KEYS) {
+            keys.toList().takeLast(MAX_SEEN_NEARBY_KEYS).toHashSet()
+        } else {
+            HashSet(keys)
+        }
+        prefs.edit { putStringSet(KEY_SEEN_NEARBY, bounded) }
     }
 
     fun loadKeepRunningInBackground(): Boolean =
@@ -42,13 +47,6 @@ class UiPrefs(context: Context) {
 
     fun saveKeepRunningInBackground(enabled: Boolean) {
         prefs.edit { putBoolean(KEY_KEEP_RUNNING_BG, enabled) }
-    }
-
-    fun loadShowRunningNotification(): Boolean =
-        prefs.getBoolean(KEY_SHOW_RUNNING_NOTIF, false)
-
-    fun saveShowRunningNotification(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_SHOW_RUNNING_NOTIF, enabled) }
     }
 
     private companion object {
@@ -59,6 +57,6 @@ class UiPrefs(context: Context) {
         const val KEY_TAB = "last_tab"
         const val KEY_SEEN_NEARBY = "seen_nearby_keys"
         const val KEY_KEEP_RUNNING_BG = "keep_running_background"
-        const val KEY_SHOW_RUNNING_NOTIF = "show_running_notification"
+        const val MAX_SEEN_NEARBY_KEYS = 200
     }
 }

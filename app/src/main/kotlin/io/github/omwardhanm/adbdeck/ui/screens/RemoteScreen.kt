@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -63,7 +64,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,14 +79,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.omwardhanm.adbdeck.state.ActiveSheet
@@ -104,6 +113,27 @@ import com.adbdeck.core.model.ConnectionStatus
 import com.adbdeck.core.model.DeviceId
 import com.adbdeck.core.model.PressMode
 import com.adbdeck.core.model.RemoteKey
+
+private val NUM_ROWS = listOf(
+    listOf("1" to RemoteKey.DIGIT_1, "2" to RemoteKey.DIGIT_2, "3" to RemoteKey.DIGIT_3),
+    listOf("4" to RemoteKey.DIGIT_4, "5" to RemoteKey.DIGIT_5, "6" to RemoteKey.DIGIT_6),
+    listOf("7" to RemoteKey.DIGIT_7, "8" to RemoteKey.DIGIT_8, "9" to RemoteKey.DIGIT_9),
+    listOf("*" to RemoteKey.STAR, "0" to RemoteKey.DIGIT_0, "#" to RemoteKey.POUND)
+)
+
+private val STB_COLOR_KEYS = listOf(
+    Triple(Color(0xFFE05248), "Red", RemoteKey.PROG_RED),
+    Triple(Color(0xFF34B36D), "Green", RemoteKey.PROG_GREEN),
+    Triple(Color(0xFFE5AE2E), "Yellow", RemoteKey.PROG_YELLOW),
+    Triple(Color(0xFF3E7CE5), "Blue", RemoteKey.PROG_BLUE)
+)
+
+private val MEDIA_EXTRAS = listOf(
+    Triple(RemoteGlyph.CAPTION, "Captions", RemoteKey.CAPTIONS),
+    Triple(RemoteGlyph.APP_SWITCH, "Recents", RemoteKey.APP_SWITCH),
+    Triple(RemoteGlyph.ALL_APPS, "All apps", RemoteKey.ALL_APPS),
+    Triple(null, "TV settings", RemoteKey.SETTINGS)
+)
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -129,6 +159,14 @@ fun RemoteScreen(
     val active = state.deck.activeDevice
     val canReconnect = active != null &&
         (active.status is ConnectionStatus.Disconnected || active.status is ConnectionStatus.Error)
+    val stageScrollState = rememberScrollState()
+
+    LaunchedEffect(inputEnabled) {
+        if (!inputEnabled) powerMenuOpen = false
+    }
+    LaunchedEffect(state.activeTab) {
+        stageScrollState.scrollTo(0)
+    }
 
     fun tick() {
         if (haptics) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -195,7 +233,7 @@ fun RemoteScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(stageScrollState)
                             .padding(vertical = if (compact) 4.dp else 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
@@ -402,6 +440,7 @@ private fun DeckStage(
                 downKey = RemoteKey.VOLUME_DOWN,
                 onKeyDown = onKeyDown,
                 onKeyUp = onKeyUp,
+                onKeyTap = onSendKey,
                 width = if (compact) 76.dp else 84.dp,
                 height = rockerHeight,
                 volumeState = activeVolume,
@@ -428,16 +467,22 @@ private fun DeckStage(
                 )
             }
 
-            ExpressiveRocker(
-                label = "CH",
-                upKey = RemoteKey.CHANNEL_UP,
-                downKey = RemoteKey.CHANNEL_DOWN,
-                onKeyDown = onKeyDown,
-                onKeyUp = onKeyUp,
-                width = if (compact) 76.dp else 84.dp,
-                height = rockerHeight,
-                enabled = enabled
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ExpressiveRocker(
+                    label = "CH",
+                    upKey = RemoteKey.CHANNEL_UP,
+                    downKey = RemoteKey.CHANNEL_DOWN,
+                    onKeyDown = onKeyDown,
+                    onKeyUp = onKeyUp,
+                    onKeyTap = onSendKey,
+                    width = if (compact) 76.dp else 84.dp,
+                    height = rockerHeight,
+                    enabled = enabled
+                )
+                if (activeVolume != null) {
+                    Spacer(modifier = Modifier.width(16.dp))
+                }
+            }
         }
 
         // Quick playback row
@@ -494,12 +539,6 @@ private fun NumStage(
     val activeVolume = state.deck.activeDevice?.volume
     val isMuted = activeVolume?.muted == true
     val keyHeight = if (compact) 52.dp else 58.dp
-    val rows = listOf(
-        listOf("1" to RemoteKey.DIGIT_1, "2" to RemoteKey.DIGIT_2, "3" to RemoteKey.DIGIT_3),
-        listOf("4" to RemoteKey.DIGIT_4, "5" to RemoteKey.DIGIT_5, "6" to RemoteKey.DIGIT_6),
-        listOf("7" to RemoteKey.DIGIT_7, "8" to RemoteKey.DIGIT_8, "9" to RemoteKey.DIGIT_9),
-        listOf("*" to RemoteKey.STAR, "0" to RemoteKey.DIGIT_0, "#" to RemoteKey.POUND)
-    )
 
     Column(
         modifier = Modifier
@@ -512,10 +551,11 @@ private fun NumStage(
             enabled = enabled,
             onKeyDown = onKeyDown,
             onKeyUp = onKeyUp,
+            onKeyTap = onSendKey,
             onToggleMute = { onSendKey(RemoteKey.VOLUME_MUTE) }
         )
 
-        rows.forEach { row ->
+        NUM_ROWS.forEach { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -546,7 +586,7 @@ private fun NumStage(
             ) {
                 RemoteIcon(RemoteGlyph.LAST_CH, size = 15.dp)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Last", style = MaterialTheme.typography.labelMedium)
+                Text("Last", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             FilledTonalButton(
                 onClick = { onSendKey(RemoteKey.GUIDE) },
@@ -557,7 +597,7 @@ private fun NumStage(
             ) {
                 RemoteIcon(RemoteGlyph.GUIDE, size = 15.dp)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Guide", style = MaterialTheme.typography.labelMedium)
+                Text("Guide", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             FilledTonalButton(
                 onClick = { onSendKey(RemoteKey.INFO) },
@@ -568,7 +608,7 @@ private fun NumStage(
             ) {
                 RemoteIcon(RemoteGlyph.INFO, size = 15.dp)
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Info", style = MaterialTheme.typography.labelMedium)
+                Text("Info", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 
@@ -577,13 +617,7 @@ private fun NumStage(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                val colors = listOf(
-                    Triple(Color(0xFFE05248), "Red", RemoteKey.PROG_RED),
-                    Triple(Color(0xFF34B36D), "Green", RemoteKey.PROG_GREEN),
-                    Triple(Color(0xFFE5AE2E), "Yellow", RemoteKey.PROG_YELLOW),
-                    Triple(Color(0xFF3E7CE5), "Blue", RemoteKey.PROG_BLUE)
-                )
-                colors.forEach { (tint, label, key) ->
+                STB_COLOR_KEYS.forEach { (tint, label, key) ->
                     Surface(
                         onClick = { onSendKey(key) },
                         enabled = enabled,
@@ -640,6 +674,7 @@ private fun MediaStage(
                 enabled = enabled,
                 onKeyDown = onKeyDown,
                 onKeyUp = onKeyUp,
+                onKeyTap = onSendKey,
                 onToggleMute = { onSendKey(RemoteKey.VOLUME_MUTE) }
             )
 
@@ -707,13 +742,7 @@ private fun MediaStage(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                val extras = listOf(
-                    Triple(RemoteGlyph.CAPTION, "Captions", RemoteKey.CAPTIONS),
-                    Triple(RemoteGlyph.APP_SWITCH, "Recents", RemoteKey.APP_SWITCH),
-                    Triple(RemoteGlyph.ALL_APPS, "All apps", RemoteKey.ALL_APPS),
-                    Triple(null, "TV settings", RemoteKey.SETTINGS)
-                )
-                extras.forEach { (glyph, desc, key) ->
+                MEDIA_EXTRAS.forEach { (glyph, desc, key) ->
                     FilledTonalIconButton(
                         onClick = { onSendKey(key) },
                         enabled = enabled,
@@ -745,6 +774,7 @@ private fun CompactRockerStrip(
     enabled: Boolean,
     onKeyDown: (RemoteKey) -> Unit,
     onKeyUp: (RemoteKey) -> Unit,
+    onKeyTap: (RemoteKey) -> Unit,
     onToggleMute: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
@@ -759,6 +789,7 @@ private fun CompactRockerStrip(
             upKey = RemoteKey.VOLUME_UP,
             onKeyDown = onKeyDown,
             onKeyUp = onKeyUp,
+            onKeyTap = onKeyTap,
             enabled = enabled,
             modifier = Modifier.weight(1f)
         )
@@ -787,6 +818,7 @@ private fun CompactRockerStrip(
             upKey = RemoteKey.CHANNEL_UP,
             onKeyDown = onKeyDown,
             onKeyUp = onKeyUp,
+            onKeyTap = onKeyTap,
             enabled = enabled,
             modifier = Modifier.weight(1f)
         )
@@ -800,16 +832,19 @@ private fun HorizontalRockerPill(
     upKey: RemoteKey,
     onKeyDown: (RemoteKey) -> Unit,
     onKeyUp: (RemoteKey) -> Unit,
+    onKeyTap: (RemoteKey) -> Unit,
     enabled: Boolean,
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
     val haptics = LocalHapticsEnabled.current
     val view = LocalView.current
+    val layoutDirection = LocalLayoutDirection.current
     val curDown by rememberUpdatedState(onKeyDown)
     val curUp by rememberUpdatedState(onKeyUp)
+    val curTap by rememberUpdatedState(onKeyTap)
     val curHaptics by rememberUpdatedState(haptics)
-    var activeSide by remember { mutableIntStateOf(0) } // -1 = left/down, +1 = right/up
+    var activeSide by remember { mutableIntStateOf(0) } // -1 = down, +1 = up
 
     Surface(
         shape = CircleShape,
@@ -817,20 +852,28 @@ private fun HorizontalRockerPill(
         modifier = modifier
             .height(48.dp)
             .alpha(if (enabled) 1f else 0.45f)
-            .semantics {
+            .clearAndSetSemantics {
                 contentDescription = "$label controls"
-                customActions = listOf(
-                    CustomAccessibilityAction("$label down") { curDown(downKey); curUp(downKey); true },
-                    CustomAccessibilityAction("$label up") { curDown(upKey); curUp(upKey); true }
-                )
+                if (enabled) {
+                    customActions = listOf(
+                        CustomAccessibilityAction("$label down") { curTap(downKey); true },
+                        CustomAccessibilityAction("$label up") { curTap(upKey); true }
+                    )
+                } else {
+                    disabled()
+                }
             }
-            .pointerInput(enabled) {
+            .pointerInput(enabled, layoutDirection) {
                 if (!enabled) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val isRight = down.position.x >= this.size.width / 2f
-                    val key = if (isRight) upKey else downKey
-                    activeSide = if (isRight) 1 else -1
+                    val isIncrease = if (layoutDirection == LayoutDirection.Rtl) {
+                        down.position.x < this.size.width / 2f
+                    } else {
+                        down.position.x >= this.size.width / 2f
+                    }
+                    val key = if (isIncrease) upKey else downKey
+                    activeSide = if (isIncrease) 1 else -1
                     if (curHaptics) {
                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     }
@@ -903,14 +946,16 @@ private fun ShortcutChipRow(
     ) {
         Spacer(modifier = Modifier.width(12.dp))
         state.deck.shortcuts.forEach { shortcut ->
-            FilledTonalButton(
-                onClick = { onLaunchShortcut(shortcut.id) },
-                enabled = state.activeDeviceConnected,
-                shapes = ButtonDefaults.shapes(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                modifier = Modifier.height(40.dp)
-            ) {
-                Text(shortcut.label, maxLines = 1)
+            key(shortcut.id) {
+                FilledTonalButton(
+                    onClick = { onLaunchShortcut(shortcut.id) },
+                    enabled = state.activeDeviceConnected,
+                    shapes = ButtonDefaults.shapes(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.height(40.dp)
+                ) {
+                    Text(shortcut.label, maxLines = 1)
+                }
             }
         }
         FilledTonalButton(
@@ -966,10 +1011,10 @@ private fun TopDeviceBar(
             tonalElevation = 2.dp,
             modifier = Modifier
                 .weight(1f)
-                .height(54.dp)
+                .heightIn(min = 54.dp)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 14.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (isBusy) {
@@ -1006,24 +1051,27 @@ private fun TopDeviceBar(
                     ProtocolBadge(text = DeckUiFormat.protocolBadge(active.device.endpoint.protocol))
                     Spacer(modifier = Modifier.width(2.dp))
                 }
+                val awaitingAuth = status is ConnectionStatus.AwaitingAuthorization
                 val nearbyCount = state.unseenNearbyCount
-                BadgedBox(
-                    badge = {
-                        if (nearbyCount > 0) {
-                            Badge()
+                if (!awaitingAuth) {
+                    BadgedBox(
+                        badge = {
+                            if (nearbyCount > 0) {
+                                Badge()
+                            }
                         }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = if (nearbyCount > 0) {
+                                "Switch device, $nearbyCount new nearby"
+                            } else {
+                                "Switch device"
+                            },
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = if (nearbyCount > 0) {
-                            "Switch device, $nearbyCount new nearby"
-                        } else {
-                            "Switch device"
-                        },
-                        tint = cs.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
                 }
             }
         }
@@ -1061,6 +1109,8 @@ private fun TopDeviceBar(
                             .clip(CircleShape)
                             .combinedClickable(
                                 enabled = inputEnabled,
+                                role = Role.Button,
+                                onLongClickLabel = "Power options",
                                 onClick = onPowerTap,
                                 onLongClick = { onPowerMenuToggle(true) }
                             )

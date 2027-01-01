@@ -5,24 +5,29 @@ import com.adbdeck.core.model.DeckError
 import com.adbdeck.core.model.KeyInput
 import com.adbdeck.core.model.LaunchTarget
 import com.adbdeck.core.model.PressMode
+import com.adbdeck.core.model.RemoteKey
 import com.adbdeck.core.model.VolumeState
 import com.adbdeck.core.ports.Clock
 import com.adbdeck.core.ports.SystemClock
 import com.adbdeck.tls.TlsContexts
 import com.adbdeck.tls.TlsIdentity
 import com.adbdeck.tls.TrustMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -64,10 +69,17 @@ class AtvV2RemoteClient private constructor(
     private var fieldCounter: Int = 1
 
     private var readerJob: Job? = null
+    private val pongChannel = Channel<Int>(capacity = 32)
 
     val isOpen: Boolean get() = !closed.get() && !socket.isClosed
 
     private fun startReader() {
+        scope.launch {
+            for (val1 in pongChannel) {
+                if (closed.get()) break
+                sendFrame(AtvV2Messages.remotePingResponse(val1))
+            }
+        }
         readerJob = scope.launch {
             var error: DeckError? = null
             try {
@@ -76,7 +88,7 @@ class AtvV2RemoteClient private constructor(
                     for (msg in AtvV2Messages.parseRemoteMessages(frame)) {
                         when (msg) {
                             is AtvV2Messages.IncomingRemoteEvent.PingRequest -> {
-                                sendFrameSafe(AtvV2Messages.remotePingResponse(msg.val1))
+                                pongChannel.trySend(msg.val1)
                             }
                             is AtvV2Messages.IncomingRemoteEvent.VolumeUpdate -> {
                                 onVolumeChanged(msg.volume)
@@ -89,12 +101,19 @@ class AtvV2RemoteClient private constructor(
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: IOException) {
                 if (!closed.get()) {
                     error = DeckError.Io(e.message ?: "ATV v2 connection closed")
                 }
+            } catch (e: Exception) {
+                if (!closed.get()) {
+                    error = DeckError.ProtocolError(e.message ?: "ATV v2 reader failure")
+                }
             } finally {
                 val already = closed.getAndSet(true)
+                pongChannel.close()
                 closeSocketQuietly()
                 if (!already && disconnectNotified.compareAndSet(false, true)) {
                     onDisconnected(error)
@@ -111,8 +130,14 @@ class AtvV2RemoteClient private constructor(
         }
         val res = sendFrame(AtvV2Messages.remoteKeyInject(input.code, dir))
         if (mode == PressMode.LONG_PRESS && res.isSuccess) {
-            delay(LONG_PRESS_HOLD_MS)
-            return sendFrame(AtvV2Messages.remoteKeyInject(input.code, AtvV2Messages.DIR_END_LONG))
+            return try {
+                delay(LONG_PRESS_HOLD_MS)
+                Result.success(Unit)
+            } finally {
+                withContext(NonCancellable) {
+                    if (isOpen) sendFrame(AtvV2Messages.remoteKeyInject(input.code, AtvV2Messages.DIR_END_LONG))
+                }
+            }
         }
         return res
     }
@@ -135,7 +160,7 @@ class AtvV2RemoteClient private constructor(
             if (res.isFailure) return res
         }
         if (submit) {
-            return sendFrame(AtvV2Messages.remoteKeyInject(66, AtvV2Messages.DIR_SHORT))
+            return sendFrame(AtvV2Messages.remoteKeyInject(RemoteKey.ENTER.code, AtvV2Messages.DIR_SHORT))
         }
         return Result.success(Unit)
     }
@@ -143,7 +168,12 @@ class AtvV2RemoteClient private constructor(
     suspend fun launchApp(target: LaunchTarget): Result<Unit> {
         val uri = when (target) {
             is LaunchTarget.Uri -> target.uri
-            is LaunchTarget.Package -> "intent://${target.packageName}#Intent;package=${target.packageName};end"
+            is LaunchTarget.Package -> {
+                if (!PACKAGE_NAME_REGEX.matches(target.packageName)) {
+                    return Result.failure(IllegalArgumentException("Invalid package name: ${target.packageName}"))
+                }
+                "intent://${target.packageName}#Intent;package=${target.packageName};end"
+            }
         }
         return sendFrame(AtvV2Messages.remoteAppLink(uri))
     }
@@ -162,20 +192,25 @@ class AtvV2RemoteClient private constructor(
             onLatencyMs((clock.nowMs() - start).coerceAtLeast(0L))
             Result.success(Unit)
         } catch (e: IOException) {
+            if (!closed.getAndSet(true)) {
+                pongChannel.close()
+                closeSocketQuietly()
+                if (disconnectNotified.compareAndSet(false, true)) {
+                    onDisconnected(DeckError.Io(e.message ?: "ATV v2 write failed"))
+                }
+                scope.cancel()
+            }
             Result.failure(e)
         }
-    }
-
-    private suspend fun sendFrameSafe(bytes: ByteArray) {
-        sendFrame(bytes)
     }
 
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         disconnectNotified.set(true)
-        closeSocketQuietly()
+        pongChannel.close()
         readerJob?.cancel()
         scope.cancel()
+        CoroutineScope(ioDispatcher).launch { closeSocketQuietly() }
     }
 
     private fun closeSocketQuietly() {
@@ -207,7 +242,7 @@ class AtvV2RemoteClient private constructor(
                 sock.soTimeout = config.handshakeTimeoutMs.toInt()
                 sock.startHandshake()
 
-                val input = sock.getInputStream()
+                val input = BufferedInputStream(sock.getInputStream(), 8 * 1024)
                 val output = sock.getOutputStream()
 
                 val deadlineNs = System.nanoTime() + config.handshakeTimeoutMs * 1_000_000L
@@ -252,8 +287,8 @@ class AtvV2RemoteClient private constructor(
                     val events = AtvV2Messages.parseRemoteMessages(ProtoWriter.readFrame(input))
                     for (ev in events) {
                         when (ev) {
-                            is AtvV2Messages.IncomingRemoteEvent.SetActive,
-                            is AtvV2Messages.IncomingRemoteEvent.Started -> handshakeReady = true
+                            is AtvV2Messages.IncomingRemoteEvent.SetActive -> handshakeReady = true
+                            is AtvV2Messages.IncomingRemoteEvent.Started -> if (ev.started) handshakeReady = true
                             is AtvV2Messages.IncomingRemoteEvent.PingRequest -> {
                                 output.write(AtvV2Messages.remotePingResponse(ev.val1))
                                 output.flush()
@@ -284,6 +319,9 @@ class AtvV2RemoteClient private constructor(
                 )
                 client.startReader()
                 AtvConnectResult.Connected(client = client, deviceModel = model)
+            } catch (e: CancellationException) {
+                closeQuietly(sock)
+                throw e
             } catch (_: ConnectException) {
                 closeQuietly(sock)
                 AtvConnectResult.Failed(DeckError.ConnectionRefused(host, port))
@@ -304,14 +342,15 @@ class AtvV2RemoteClient private constructor(
             } catch (e: IOException) {
                 closeQuietly(sock)
                 AtvConnectResult.Failed(DeckError.Io(e.message ?: "ATV v2 connect I/O error"))
-            } catch (t: Throwable) {
+            } catch (e: Exception) {
                 closeQuietly(sock)
-                AtvConnectResult.Failed(DeckError.ProtocolError(t.message ?: "ATV v2 connect error"))
+                AtvConnectResult.Failed(DeckError.ProtocolError(e.message ?: "ATV v2 connect error"))
             }
         }
 
         private const val LONG_PRESS_HOLD_MS = 550L
         private const val MIN_IDLE_TIMEOUT_MS = 30_000L
+        private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9._-]+$")
 
         private fun closeQuietly(sock: SSLSocket) {
             try {

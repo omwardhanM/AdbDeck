@@ -110,32 +110,8 @@ class AdbTlsTest {
         val conscrypt = Conscrypt.newProvider()
         val serverId = SelfSignedCertGenerator.generate("FakeAdbdTls")
         val clientId = SelfSignedCertGenerator.generate("AdbDeckClient")
-        val exporter = object : TlsKeyExporter {
-            override fun createTls13Context(identity: TlsIdentity, trustMode: TrustMode): SSLContext =
-                SSLContext.getInstance("TLSv1.3", conscrypt).apply {
-                    init(
-                        TlsContexts.buildKeyManagers(identity),
-                        arrayOf<TrustManager>(TlsContexts.buildTrustManager(trustMode)),
-                        SecureRandom()
-                    )
-                }
-
-            override fun exportKeyingMaterial(socket: SSLSocket, label: String, context: ByteArray?, length: Int): ByteArray =
-                Conscrypt.exportKeyingMaterial(socket, label, context, length)
-                    ?: error("null exporter output")
-        }
-
-        val serverCtx = SSLContext.getInstance("TLSv1.3", conscrypt).apply {
-            init(
-                TlsContexts.buildKeyManagers(serverId),
-                arrayOf<TrustManager>(object : X509TrustManager {
-                    override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) = Unit
-                    override fun checkServerTrusted(chain: Array<X509Certificate>?, authType: String?) = Unit
-                    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-                }),
-                SecureRandom()
-            )
-        }
+        val exporter = conscryptExporter(conscrypt)
+        val serverCtx = conscryptServerContext(conscrypt, serverId)
 
         // 1. Pairing server (TLS 1.3 + SPAKE2 + AES-128-GCM PeerInfo)
         val pairServer = (serverCtx.serverSocketFactory.createServerSocket(0, 4, InetAddress.getLoopbackAddress()) as SSLServerSocket).apply {
@@ -164,26 +140,32 @@ class AdbTlsTest {
 
         // 2. Connect server (plaintext A_CNXN -> A_STLS -> upgrade to TLS 1.3 -> A_CNXN)
         val connectServer = ServerSocket(0, 4, InetAddress.getLoopbackAddress())
+        val connectThreadError = CompletableDeferred<Throwable?>()
         val connectThread = Thread {
-            connectServer.accept().use { plain ->
-                val pkt = AdbProtocol.readPacket(plain.getInputStream())
-                assertEquals(AdbProtocol.A_CNXN, pkt.command)
-                plain.getOutputStream().write(AdbProtocol.encodePacket(AdbProtocol.A_STLS, 0x01000000, 0))
-                plain.getOutputStream().flush()
-                val clientStls = AdbProtocol.readPacket(plain.getInputStream())
-                assertEquals(AdbProtocol.A_STLS, clientStls.command)
+            try {
+                connectServer.accept().use { plain ->
+                    val pkt = AdbProtocol.readPacket(plain.getInputStream())
+                    assertEquals(AdbProtocol.A_CNXN, pkt.command)
+                    plain.getOutputStream().write(AdbProtocol.encodePacket(AdbProtocol.A_STLS, 0x01000000, 0))
+                    plain.getOutputStream().flush()
+                    val clientStls = AdbProtocol.readPacket(plain.getInputStream())
+                    assertEquals(AdbProtocol.A_STLS, clientStls.command)
 
-                val ssl = (serverCtx.socketFactory.createSocket(plain, "127.0.0.1", plain.port, true) as SSLSocket).apply {
-                    useClientMode = false
-                    enabledProtocols = arrayOf("TLSv1.3")
-                    needClientAuth = true
+                    val ssl = (serverCtx.socketFactory.createSocket(plain, "127.0.0.1", plain.port, true) as SSLSocket).apply {
+                        useClientMode = false
+                        enabledProtocols = arrayOf("TLSv1.3")
+                        needClientAuth = true
+                    }
+                    ssl.startHandshake()
+                    val banner = "device::ro.product.model=AndroidTV13;features=shell_v2,cmd\u0000".toByteArray()
+                    ssl.getOutputStream().write(AdbProtocol.encodePacket(AdbProtocol.A_CNXN, AdbProtocol.CONNECT_VERSION, AdbProtocol.CONNECT_MAXDATA, banner))
+                    ssl.getOutputStream().flush()
+                    Thread.sleep(100)
+                    ssl.close()
                 }
-                ssl.startHandshake()
-                val banner = "device::ro.product.model=AndroidTV13;features=shell_v2,cmd\u0000".toByteArray()
-                ssl.getOutputStream().write(AdbProtocol.encodePacket(AdbProtocol.A_CNXN, AdbProtocol.CONNECT_VERSION, AdbProtocol.CONNECT_MAXDATA, banner))
-                ssl.getOutputStream().flush()
-                Thread.sleep(100)
-                ssl.close()
+                connectThreadError.complete(null)
+            } catch (t: Throwable) {
+                connectThreadError.complete(t)
             }
         }.apply { isDaemon = true; start() }
 
@@ -211,6 +193,8 @@ class AdbTlsTest {
             val conn = (connResult as ConnectResult.Connected).connection
             assertEquals("AndroidTV13", conn.banner.model)
             conn.close()
+            val serverFailure = withTimeout(2_000L) { connectThreadError.await() }
+            if (serverFailure != null) throw serverFailure
         } finally {
             pairServer.close()
             connectServer.close()
@@ -410,6 +394,97 @@ class AdbTlsTest {
             session.close()
             pairServer.close()
             pairThread.join(500)
+        }
+    }
+
+    @Test
+    fun pairingClient_cancelBeforePairStaysCancelled() = runBlocking {
+        val conscrypt = Conscrypt.newProvider()
+        val clientId = SelfSignedCertGenerator.generate("AdbDeckClient")
+        val exporter = conscryptExporter(conscrypt)
+        val crypto = AdbCrypto.loadOrCreate(InMemoryKeyStore())
+        val pairClient = AdbTlsPairingClient(clientId, crypto, exporter)
+        pairClient.cancel()
+        val res = pairClient.pair("127.0.0.1", 1, "123456")
+        assertTrue("Expected Failed(StreamClosed), got $res", res is AdbTlsPairingResult.Failed)
+        assertEquals(DeckError.StreamClosed, (res as AdbTlsPairingResult.Failed).error)
+    }
+
+    @Test
+    fun adbTlsSession_propagatesCertificateMismatchOnWrongPin() = runBlocking {
+        val conscrypt = Conscrypt.newProvider()
+        val serverId = SelfSignedCertGenerator.generate("WrongPinServer")
+        val exporter = conscryptExporter(conscrypt)
+        val serverCtx = conscryptServerContext(conscrypt, serverId)
+        val connectServer = ServerSocket(0, 2, InetAddress.getLoopbackAddress())
+        val serverThread = Thread {
+            try {
+                connectServer.accept().use { plain ->
+                    AdbProtocol.readPacket(plain.getInputStream())
+                    plain.getOutputStream().write(AdbProtocol.encodePacket(AdbProtocol.A_STLS, 0x01000000, 0))
+                    plain.getOutputStream().flush()
+                    AdbProtocol.readPacket(plain.getInputStream())
+                    val ssl = (serverCtx.socketFactory.createSocket(plain, "127.0.0.1", plain.port, true) as SSLSocket).apply {
+                        useClientMode = false
+                        enabledProtocols = arrayOf("TLSv1.3")
+                        needClientAuth = true
+                    }
+                    try {
+                        ssl.startHandshake()
+                    } catch (_: Exception) {
+                    } finally {
+                        ssl.close()
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }.apply { isDaemon = true; start() }
+
+        val clearedPin = CompletableDeferred<Pair<String?, Boolean>>()
+        val awaitingRepariing = CompletableDeferred<ConnectionStatus.AwaitingAuthorization>()
+        val crypto = AdbCrypto.loadOrCreate(InMemoryKeyStore())
+        val provider = AdbTlsTransportProvider(
+            crypto = crypto,
+            certStore = InMemoryCertificateStore(),
+            exporter = exporter,
+            config = DeckConfig(autoReconnect = false, connectTimeoutMs = 1_500L)
+        )
+        val deviceId = DeviceId("adb_tls:127.0.0.1:${connectServer.localPort}")
+        val session = provider.createSession(
+            deviceId,
+            object : TransportCallbacks {
+                override fun onStatusChanged(deviceId: DeviceId, status: ConnectionStatus) {
+                    if (status is ConnectionStatus.AwaitingAuthorization) {
+                        awaitingRepariing.complete(status)
+                    }
+                }
+                override fun onCertPinUpdated(deviceId: DeviceId, pinnedCertSha256: String?, pairingPort: Int?, isTrusted: Boolean) {
+                    clearedPin.complete(pinnedCertSha256 to isTrusted)
+                }
+                override fun onProbed(deviceId: DeviceId, metadata: ProbedMetadata) = Unit
+                override fun onVolumeChanged(deviceId: DeviceId, volume: VolumeState) = Unit
+                override fun onPairingRejected(deviceId: DeviceId, reason: String) = Unit
+                override fun onDisconnected(deviceId: DeviceId, manual: Boolean, error: DeckError?) = Unit
+                override fun onTextCharsSkipped(deviceId: DeviceId, skippedCount: Int) = Unit
+            }
+        )
+        try {
+            val record = DeviceRecord(
+                id = deviceId,
+                endpoint = DeviceEndpoint("127.0.0.1", connectServer.localPort, DeviceProtocol.ADB_TLS),
+                friendlyName = "WrongPin TV",
+                isTrusted = true,
+                pinnedCertSha256 = "0".repeat(64)
+            )
+            session.connect(record)
+            val pinState = withTimeout(3_000L) { clearedPin.await() }
+            val status = withTimeout(3_000L) { awaitingRepariing.await() }
+            assertEquals(null to false, pinState)
+            assertTrue(status.challenge is com.adbdeck.core.model.PairingChallenge.EnterWirelessPin)
+        } finally {
+            session.close()
+            connectServer.close()
+            serverThread.join(500)
         }
     }
 

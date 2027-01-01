@@ -2,6 +2,7 @@ package io.github.omwardhanm.adbdeck.state
 
 import com.adbdeck.registry.JsonValue
 import com.adbdeck.registry.MinimalJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -28,7 +29,7 @@ sealed interface UpdateCheckResult {
  */
 object UpdateChecker {
     const val LATEST_RELEASE_API_URL = "https://api.github.com/repos/omwardhanM/AdbDeck/releases/latest"
-    private const val ALLOWED_URL_PREFIX = "https://github.com/omwardhanM/AdbDeck/"
+    private const val ALLOWED_URL_PREFIX = "https://github.com/omwardhanM/AdbDeck/releases/"
     private const val ALLOWED_DOWNLOAD_PREFIX = "https://github.com/omwardhanM/AdbDeck/releases/download/"
     private val KNOWN_APK_ABIS = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
     private const val TIMEOUT_MS = 6_000
@@ -180,9 +181,11 @@ object UpdateChecker {
                 HttpURLConnection.HTTP_FORBIDDEN, 429 ->
                     UpdateCheckResult.Failed("GitHub rate limit reached. Try again later.")
                 else ->
-                    UpdateCheckResult.Failed("Update check failed (HTTP $code).")
+                    UpdateCheckResult.Failed("Update check failed: HTTP $code")
             }
-        } catch (_: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
             UpdateCheckResult.Failed("Couldn't reach GitHub. Check your connection.")
         } finally {
             connection?.disconnect()

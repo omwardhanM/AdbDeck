@@ -9,18 +9,20 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 class DiscoveryCoordinator(
     private val providers: List<DiscoveryProvider>,
     private val subnetScanner: SubnetScanner,
     private val scope: CoroutineScope
 ) {
+    private val lock = Any()
     private val providerSnapshots = Array<List<DiscoveredEndpoint>>(providers.size) { emptyList() }
-    private val probedEndpoints = MutableStateFlow<List<DiscoveredEndpoint>>(emptyList())
+    private var probedEndpoints: List<DiscoveredEndpoint> = emptyList()
     private val providerJobs = mutableListOf<Job>()
     private var scanJob: Job? = null
+    private val scanToken = AtomicLong(0L)
 
     private val _endpoints = MutableStateFlow<List<DiscoveredEndpoint>>(emptyList())
     val endpoints: StateFlow<List<DiscoveredEndpoint>> = _endpoints.asStateFlow()
@@ -29,33 +31,46 @@ class DiscoveryCoordinator(
     val scanState: StateFlow<ScanState> = _scanState.asStateFlow()
 
     fun start() {
-        if (providerJobs.isNotEmpty()) return
-        providers.forEachIndexed { index, provider ->
-            providerJobs.add(
-                scope.launch {
-                    provider.endpoints.collect { list ->
-                        synchronized(providerSnapshots) {
-                            providerSnapshots[index] = list
+        val toStart = synchronized(lock) {
+            if (providerJobs.isNotEmpty()) return
+            providers.forEachIndexed { index, provider ->
+                providerJobs.add(
+                    scope.launch {
+                        provider.endpoints.collect { list ->
+                            synchronized(lock) {
+                                providerSnapshots[index] = list
+                                publishLocked()
+                            }
                         }
-                        publish()
                     }
-                }
-            )
-            provider.start()
+                )
+            }
+            providers.toList()
         }
+        toStart.forEach { it.start() }
     }
 
     fun stop() {
-        cancelScan()
-        providerJobs.forEach { it.cancel() }
-        providerJobs.clear()
-        providers.forEach { it.stop() }
-        synchronized(providerSnapshots) {
+        val jobsToCancel: List<Job>
+        val scanToCancel: Job?
+        val toStop: List<DiscoveryProvider>
+        synchronized(lock) {
+            scanToken.incrementAndGet()
+            scanToCancel = scanJob
+            scanJob = null
+            jobsToCancel = ArrayList(providerJobs)
+            providerJobs.clear()
             for (i in providerSnapshots.indices) {
                 providerSnapshots[i] = emptyList()
             }
+            probedEndpoints = emptyList()
+            publishLocked()
+            _scanState.value = _scanState.value.copy(isScanning = false)
+            toStop = providers.toList()
         }
-        publish()
+        scanToCancel?.cancel()
+        jobsToCancel.forEach { it.cancel() }
+        toStop.forEach { it.stop() }
     }
 
     fun restart() {
@@ -67,57 +82,90 @@ class DiscoveryCoordinator(
         excludeHost: String? = null,
         onCompleted: (prefix: String, foundCount: Int) -> Unit = { _, _ -> }
     ) {
-        cancelScan()
-        probedEndpoints.value = emptyList()
-        publish()
-        scanJob = scope.launch {
+        val prevScan: Job?
+        val token: Long
+        synchronized(lock) {
+            token = scanToken.incrementAndGet()
+            prevScan = scanJob
+            probedEndpoints = emptyList()
+            publishLocked()
+            _scanState.value = ScanState(isScanning = true, scanned = 0, total = 0, subnetPrefix = subnetPrefix)
+        }
+        prevScan?.cancel()
+
+        val job = scope.launch {
             val found = mutableListOf<DiscoveredEndpoint>()
-            var lastProgressEmitMs = 0L
+            val lastProgressEmitMs = AtomicLong(0L)
             try {
-                subnetScanner.scan(
+                val results = subnetScanner.scan(
                     subnetPrefix = subnetPrefix,
                     excludeHost = excludeHost,
                     onProgress = { scanned, total ->
+                        if (scanToken.get() != token) return@scan
                         val now = System.currentTimeMillis()
-                        if (scanned == 0 || scanned == total || now - lastProgressEmitMs >= PROGRESS_THROTTLE_MS) {
-                            lastProgressEmitMs = now
-                            _scanState.value = ScanState(
-                                isScanning = true,
-                                scanned = scanned,
-                                total = total,
-                                subnetPrefix = subnetPrefix
-                            )
+                        val prevEmit = lastProgressEmitMs.get()
+                        val shouldEmit = scanned == 0 || scanned == total || now - prevEmit >= PROGRESS_THROTTLE_MS
+                        if (shouldEmit && lastProgressEmitMs.compareAndSet(prevEmit, now)) {
+                            synchronized(lock) {
+                                if (scanToken.get() == token) {
+                                    val cur = _scanState.value
+                                    if (!cur.isScanning || scanned >= cur.scanned || scanned == 0) {
+                                        _scanState.value = ScanState(
+                                            isScanning = true,
+                                            scanned = scanned,
+                                            total = total,
+                                            subnetPrefix = subnetPrefix
+                                        )
+                                    }
+                                }
+                            }
                         }
                     },
                     onFound = { endpoint ->
-                        synchronized(found) {
+                        synchronized(lock) {
+                            if (scanToken.get() != token) return@scan
                             found.add(endpoint)
-                            probedEndpoints.value = found.toList()
+                            probedEndpoints = ArrayList(found)
+                            publishLocked()
                         }
-                        publish()
                     }
                 )
-                onCompleted(subnetPrefix, found.size)
+                if (scanToken.get() == token) {
+                    onCompleted(subnetPrefix, results.size)
+                }
             } catch (e: CancellationException) {
                 throw e
             } finally {
-                _scanState.update { it.copy(isScanning = false) }
+                synchronized(lock) {
+                    if (scanToken.get() == token) {
+                        _scanState.value = _scanState.value.copy(isScanning = false)
+                        scanJob = null
+                    }
+                }
             }
+        }
+        synchronized(lock) {
+            if (scanToken.get() == token) scanJob = job else job.cancel()
         }
     }
 
     fun cancelScan() {
-        scanJob?.cancel()
-        scanJob = null
-        _scanState.update { it.copy(isScanning = false) }
+        val toCancel: Job?
+        synchronized(lock) {
+            scanToken.incrementAndGet()
+            toCancel = scanJob
+            scanJob = null
+            _scanState.value = _scanState.value.copy(isScanning = false)
+        }
+        toCancel?.cancel()
     }
 
-    private fun publish() {
+    private fun publishLocked() {
         val combined = mutableListOf<DiscoveredEndpoint>()
-        synchronized(providerSnapshots) {
-            providerSnapshots.forEach { combined.addAll(it) }
+        for (snap in providerSnapshots) {
+            combined.addAll(snap)
         }
-        combined.addAll(probedEndpoints.value)
+        combined.addAll(probedEndpoints)
         _endpoints.value = combined
     }
 

@@ -42,7 +42,7 @@ object AtvV2Challenge {
         clientCert: Certificate,
         serverCert: Certificate
     ): ByteArray? {
-        val clean = EndpointParser.sanitizeHexCode(rawHexCode, length = 6)
+        val clean = rawHexCode.trim().replace("-", "").replace(" ", "").uppercase()
         if (!EndpointParser.isValidHexCode(clean, length = 6)) return null
         val bytes = hexToBytes(clean) ?: return null
         val checkByte = bytes[0]

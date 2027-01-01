@@ -37,9 +37,7 @@ enum class RemoteGlyph {
     NEXT,
     KEYBOARD,
     APPS,
-    DEVICES,
     CAST,
-    BROADCAST,
     CAPTION,
     GUIDE,
     INFO,
@@ -194,11 +192,6 @@ fun RemoteIcon(
                     }
                 }
             }
-            RemoteGlyph.DEVICES -> {
-                drawRoundRect(tint, Offset(w * 0.13f, h * 0.20f), Size(w * 0.74f, h * 0.50f), CornerRadius(3.dp.toPx()), style = s)
-                drawLine(tint, Offset(w * 0.35f, h * 0.81f), Offset(w * 0.65f, h * 0.81f), sw, StrokeCap.Round)
-                drawLine(tint, Offset(cx, h * 0.70f), Offset(cx, h * 0.81f), sw, StrokeCap.Round)
-            }
             RemoteGlyph.CAST -> {
                 val frame = Path().apply {
                     moveTo(w * 0.13f, h * 0.37f)
@@ -242,13 +235,6 @@ fun RemoteIcon(
                     size = Size(r2 * 2f, r2 * 2f),
                     style = s
                 )
-            }
-            RemoteGlyph.BROADCAST -> {
-                drawCircle(tint, sw * 1.1f, Offset(cx, cy))
-                drawArc(tint, -45f, 90f, false, Offset(w * 0.24f, h * 0.24f), Size(w * 0.52f, h * 0.52f), style = s)
-                drawArc(tint, 135f, 90f, false, Offset(w * 0.24f, h * 0.24f), Size(w * 0.52f, h * 0.52f), style = s)
-                drawArc(tint, -50f, 100f, false, Offset(w * 0.10f, h * 0.10f), Size(w * 0.80f, h * 0.80f), style = s)
-                drawArc(tint, 130f, 100f, false, Offset(w * 0.10f, h * 0.10f), Size(w * 0.80f, h * 0.80f), style = s)
             }
             RemoteGlyph.CAPTION -> {
                 drawRoundRect(tint, Offset(w * 0.13f, h * 0.24f), Size(w * 0.74f, h * 0.52f), CornerRadius(3.dp.toPx()), style = s)

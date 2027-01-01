@@ -1,8 +1,6 @@
 package com.adbdeck.adb
 
 import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 /**
  * Framing codec for ADB `shell,v2,raw:` streams.
@@ -17,21 +15,34 @@ object ShellV2Codec {
     internal const val MAX_FRAME_LENGTH = 2 * 1024 * 1024
 
     fun encodeFrame(id: Byte, payload: ByteArray = ByteArray(0)): ByteArray {
-        val buf = ByteBuffer.allocate(FRAME_HEADER_SIZE + payload.size).order(ByteOrder.LITTLE_ENDIAN)
-        buf.put(id)
-        buf.putInt(payload.size)
+        val out = ByteArray(FRAME_HEADER_SIZE + payload.size)
+        out[0] = id
+        val len = payload.size
+        out[1] = (len and 0xFF).toByte()
+        out[2] = ((len ushr 8) and 0xFF).toByte()
+        out[3] = ((len ushr 16) and 0xFF).toByte()
+        out[4] = ((len ushr 24) and 0xFF).toByte()
         if (payload.isNotEmpty()) {
-            buf.put(payload)
+            System.arraycopy(payload, 0, out, FRAME_HEADER_SIZE, payload.size)
         }
-        return buf.array()
+        return out
     }
 }
 
 sealed interface ShellV2Event {
-    data class Stdout(val bytes: ByteArray) : ShellV2Event
-    data class Stderr(val bytes: ByteArray) : ShellV2Event
+    data class Stdout(val bytes: ByteArray) : ShellV2Event {
+        override fun equals(other: Any?): Boolean = this === other || (other is Stdout && bytes.contentEquals(other.bytes))
+        override fun hashCode(): Int = bytes.contentHashCode()
+    }
+    data class Stderr(val bytes: ByteArray) : ShellV2Event {
+        override fun equals(other: Any?): Boolean = this === other || (other is Stderr && bytes.contentEquals(other.bytes))
+        override fun hashCode(): Int = bytes.contentHashCode()
+    }
     data class Exit(val code: Int) : ShellV2Event
-    data class Unknown(val id: Byte, val bytes: ByteArray) : ShellV2Event
+    data class Unknown(val id: Byte, val bytes: ByteArray) : ShellV2Event {
+        override fun equals(other: Any?): Boolean = this === other || (other is Unknown && id == other.id && bytes.contentEquals(other.bytes))
+        override fun hashCode(): Int = 31 * id + bytes.contentHashCode()
+    }
 }
 
 /**
@@ -58,7 +69,10 @@ class ShellV2Decoder {
                 if (headerFilled < ShellV2Codec.FRAME_HEADER_SIZE) return
 
                 currentId = header[0]
-                currentLength = ByteBuffer.wrap(header, 1, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                currentLength = (header[1].toInt() and 0xFF) or
+                    ((header[2].toInt() and 0xFF) shl 8) or
+                    ((header[3].toInt() and 0xFF) shl 16) or
+                    ((header[4].toInt() and 0xFF) shl 24)
                 if (currentLength < 0 || currentLength > ShellV2Codec.MAX_FRAME_LENGTH) {
                     throw IllegalStateException("Invalid shell_v2 frame length: $currentLength")
                 }

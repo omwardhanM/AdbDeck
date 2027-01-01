@@ -10,8 +10,10 @@ import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.Signature
+import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.security.spec.InvalidKeySpecException
 import java.security.spec.PKCS8EncodedKeySpec
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -32,6 +34,7 @@ object SelfSignedCertGenerator {
     private const val OID_SHA256_WITH_RSA = "1.2.840.113549.1.1.11"
     private const val OID_BASIC_CONSTRAINTS = "2.5.29.19"
     private const val OID_KEY_USAGE = "2.5.29.15"
+    private val HEX_DIGITS = "0123456789abcdef".toCharArray()
 
     @Synchronized
     fun loadOrCreate(
@@ -45,8 +48,14 @@ object SelfSignedCertGenerator {
                 val cf = CertificateFactory.getInstance("X.509")
                 val cert = cf.generateCertificate(ByteArrayInputStream(stored.certificateDer)) as X509Certificate
                 return TlsIdentity(privateKey = priv, certificate = cert)
-            } catch (_: Exception) {
-                // Regenerate corrupted material cleanly
+            } catch (_: InvalidKeySpecException) {
+                // Regenerate corrupted key material cleanly
+            } catch (_: CertificateException) {
+                // Regenerate corrupted certificate cleanly
+            } catch (_: IllegalArgumentException) {
+                // Regenerate malformed encoded material cleanly
+            } catch (_: ClassCastException) {
+                // Regenerate non-X.509 certificate cleanly
             }
         }
         val identity = generate(commonName = commonName)
@@ -64,11 +73,14 @@ object SelfSignedCertGenerator {
         keyBits: Int = 2048,
         validityYears: Int = 20
     ): TlsIdentity {
+        require(keyBits >= 1024) { "keyBits must be >= 1024, got $keyBits" }
+        require(validityYears > 0) { "validityYears must be > 0, got $validityYears" }
+        val rng = SecureRandom()
         val kpg = KeyPairGenerator.getInstance("RSA")
-        kpg.initialize(keyBits, SecureRandom())
+        kpg.initialize(keyBits, rng)
         val pair = kpg.generateKeyPair()
 
-        val serialBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val serialBytes = ByteArray(16).also { rng.nextBytes(it) }
         val serial = BigInteger(1, serialBytes).add(BigInteger.ONE)
 
         val fmt = SimpleDateFormat("yyMMddHHmmss'Z'", Locale.US).apply {
@@ -144,11 +156,10 @@ object SelfSignedCertGenerator {
     fun sha256Fingerprint(certificate: java.security.cert.Certificate): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
         val hex = CharArray(digest.size * 2)
-        val digits = "0123456789abcdef".toCharArray()
         for (i in digest.indices) {
             val v = digest[i].toInt() and 0xFF
-            hex[i * 2] = digits[v ushr 4]
-            hex[i * 2 + 1] = digits[v and 0x0F]
+            hex[i * 2] = HEX_DIGITS[v ushr 4]
+            hex[i * 2 + 1] = HEX_DIGITS[v and 0x0F]
         }
         return String(hex)
     }

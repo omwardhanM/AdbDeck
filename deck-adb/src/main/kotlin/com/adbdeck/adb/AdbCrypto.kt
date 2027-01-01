@@ -10,7 +10,9 @@ import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.PrivateKey
 import java.security.PublicKey
+import java.security.interfaces.RSAPrivateKey
 import java.security.interfaces.RSAPublicKey
+import java.security.spec.InvalidKeySpecException
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
 import javax.crypto.Cipher
@@ -62,8 +64,10 @@ class AdbCrypto private constructor(private val keyPair: KeyPair) {
             store.load()?.let { stored ->
                 try {
                     return fromEncoded(stored)
-                } catch (_: Exception) {
+                } catch (_: InvalidKeySpecException) {
                     // Fall through to regenerate corrupted key material cleanly
+                } catch (_: IllegalArgumentException) {
+                    // Fall through to regenerate invalid key material cleanly
                 }
             }
             val generator = KeyPairGenerator.getInstance("RSA")
@@ -89,14 +93,27 @@ class AdbCrypto private constructor(private val keyPair: KeyPair) {
             val privKey: PrivateKey = factory.generatePrivate(PKCS8EncodedKeySpec(stored.privatePkcs8))
             val pubKey: PublicKey = factory.generatePublic(X509EncodedKeySpec(stored.publicX509))
             require(pubKey is RSAPublicKey) { "ADB key must be an RSA public key" }
+            require(privKey is RSAPrivateKey) { "ADB key must be an RSA private key" }
             require(pubKey.modulus.bitLength() == KEY_BITS) {
                 "ADB RSA key must be $KEY_BITS bits, got ${pubKey.modulus.bitLength()}"
+            }
+            require(pubKey.modulus == privKey.modulus) {
+                "ADB public and private RSA keys do not match"
             }
             return AdbCrypto(KeyPair(pubKey, privKey))
         }
 
         fun fromKeyPair(keyPair: KeyPair): AdbCrypto {
-            require(keyPair.public is RSAPublicKey) { "ADB key must be an RSA public key" }
+            val pub = keyPair.public
+            val priv = keyPair.private
+            require(pub is RSAPublicKey) { "ADB key must be an RSA public key" }
+            require(priv is RSAPrivateKey) { "ADB key must be an RSA private key" }
+            require(pub.modulus.bitLength() == KEY_BITS) {
+                "ADB RSA key must be $KEY_BITS bits, got ${pub.modulus.bitLength()}"
+            }
+            require(pub.modulus == priv.modulus) {
+                "ADB public and private RSA keys do not match"
+            }
             return AdbCrypto(keyPair)
         }
 

@@ -42,6 +42,9 @@ class NsdDiscoveryProvider(context: Context) : DiscoveryProvider {
     private val resolved = ConcurrentHashMap<String, DiscoveredEndpoint>()
     private val activeListeners = ConcurrentHashMap<String, NsdManager.DiscoveryListener>()
     private val api34Callbacks = ConcurrentHashMap<String, Any>()
+    private val serviceGenerations = ConcurrentHashMap<String, Long>()
+    private val generationSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val lock = Any()
     private var resolveQueue = Channel<PendingResolve>(Channel.UNLIMITED)
     private var queueClosed = false
     private var resolverJob: Job? = null
@@ -53,92 +56,111 @@ class NsdDiscoveryProvider(context: Context) : DiscoveryProvider {
         val serviceType: String,
         val source: DiscoverySource,
         val requiresTls: Boolean,
+        val key: String,
+        val gen: Long,
+        val listener: NsdManager.DiscoveryListener,
         val info: NsdServiceInfo
     )
 
-    @Synchronized
     override fun start() {
         val manager = nsdManager ?: return
-        if (activeListeners.isNotEmpty()) return
-        startLegacyResolverIfNeeded()
+        val toRegister: List<Pair<ServiceSpec, NsdManager.DiscoveryListener>>
+        synchronized(lock) {
+            if (activeListeners.isNotEmpty()) return
+            startLegacyResolverLocked()
+            toRegister = SERVICE_SPECS.map { spec ->
+                val listener = object : NsdManager.DiscoveryListener {
+                    override fun onDiscoveryStarted(regType: String) = Unit
 
-        SERVICE_SPECS.forEach { spec ->
-            val listener = object : NsdManager.DiscoveryListener {
-                override fun onDiscoveryStarted(regType: String) = Unit
-
-                override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                    if (activeListeners[spec.serviceType] !== this) return
-                    val name = serviceInfo.serviceName ?: return
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                        registerApi34Callback(manager, spec, name, serviceInfo)
-                    } else {
-                        synchronized(this@NsdDiscoveryProvider) {
-                            if (!queueClosed) {
+                    override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                        val name = serviceInfo.serviceName ?: return
+                        val key = "${spec.serviceType}:$name"
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            synchronized(lock) {
+                                if (activeListeners[spec.serviceType] !== this) return
+                                registerApi34CallbackLocked(manager, spec, name, key, serviceInfo)
+                            }
+                        } else {
+                            synchronized(lock) {
+                                if (activeListeners[spec.serviceType] !== this || queueClosed) return
+                                val gen = generationSeq.incrementAndGet()
+                                serviceGenerations[key] = gen
                                 resolveQueue.trySend(
-                                    PendingResolve(spec.serviceType, spec.source, spec.requiresTls, serviceInfo)
+                                    PendingResolve(spec.serviceType, spec.source, spec.requiresTls, key, gen, this, serviceInfo)
                                 )
                             }
                         }
                     }
-                }
 
-                override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                    if (activeListeners[spec.serviceType] !== this) return
-                    val name = serviceInfo.serviceName ?: return
-                    val key = "${spec.serviceType}:$name"
-                    unregisterApi34Callback(key)
-                    if (resolved.remove(key) != null) {
-                        publish()
+                    override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                        if (activeListeners[spec.serviceType] !== this) return
+                        val name = serviceInfo.serviceName ?: return
+                        val key = "${spec.serviceType}:$name"
+                        synchronized(lock) {
+                            if (activeListeners[spec.serviceType] !== this) return
+                            serviceGenerations[key] = generationSeq.incrementAndGet()
+                            unregisterApi34Callback(key)
+                            if (resolved.remove(key) != null) {
+                                publish()
+                            }
+                        }
+                    }
+
+                    override fun onDiscoveryStopped(serviceType: String) {
+                        activeListeners.remove(spec.serviceType, this)
+                    }
+
+                    override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                        activeListeners.remove(spec.serviceType, this)
+                    }
+
+                    override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                        activeListeners.remove(spec.serviceType, this)
                     }
                 }
-
-                override fun onDiscoveryStopped(serviceType: String) {
-                    activeListeners.remove(spec.serviceType)
-                }
-
-                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                    activeListeners.remove(spec.serviceType)
-                    try {
-                        manager.stopServiceDiscovery(this)
-                    } catch (_: Exception) {
-                    }
-                }
-
-                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
-                    activeListeners.remove(spec.serviceType)
-                }
+                activeListeners[spec.serviceType] = listener
+                spec to listener
             }
-            activeListeners[spec.serviceType] = listener
+        }
+        toRegister.forEach { (spec, listener) ->
             try {
                 manager.discoverServices(spec.serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
             } catch (_: Exception) {
-                activeListeners.remove(spec.serviceType)
+                activeListeners.remove(spec.serviceType, listener)
             }
         }
     }
 
-    @Synchronized
     override fun stop() {
         val manager = nsdManager
-        ArrayList(activeListeners.values).forEach { listener ->
+        val listenersToStop: List<NsdManager.DiscoveryListener>
+        val callbacksToUnregister: List<String>
+        val jobToCancel: Job?
+        synchronized(lock) {
+            listenersToStop = ArrayList(activeListeners.values)
+            activeListeners.clear()
+            callbacksToUnregister = ArrayList(api34Callbacks.keys)
+            serviceGenerations.clear()
+            jobToCancel = resolverJob
+            resolverJob = null
+            resolveQueue.close()
+            queueClosed = true
+            resolved.clear()
+            publish()
+        }
+        listenersToStop.forEach { listener ->
             try {
                 manager?.stopServiceDiscovery(listener)
             } catch (_: Exception) {
             }
         }
-        activeListeners.clear()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && manager != null) {
-            ArrayList(api34Callbacks.keys).forEach { unregisterApi34Callback(it) }
+            callbacksToUnregister.forEach { unregisterApi34Callback(it) }
         }
-        resolverJob?.cancel()
-        resolverJob = null
-        resolveQueue.close()
-        queueClosed = true
-        resolved.clear()
-        publish()
+        jobToCancel?.cancel()
     }
 
-    private fun startLegacyResolverIfNeeded() {
+    private fun startLegacyResolverLocked() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
         if (resolverJob?.isActive == true) return
         if (queueClosed) {
@@ -153,21 +175,28 @@ class NsdDiscoveryProvider(context: Context) : DiscoveryProvider {
         }
     }
 
-    private fun registerApi34Callback(
+    private fun registerApi34CallbackLocked(
         manager: NsdManager,
         spec: ServiceSpec,
         serviceName: String,
+        key: String,
         serviceInfo: NsdServiceInfo
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
-        val key = "${spec.serviceType}:$serviceName"
         unregisterApi34Callback(key)
         val callback = object : NsdManager.ServiceInfoCallback {
-            override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) = Unit
+            override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                api34Callbacks.remove(key, this)
+            }
 
             override fun onServiceUpdated(updatedInfo: NsdServiceInfo) {
-                val host = extractPreferredIp(updatedInfo.hostAddresses) ?: return
-                val port = updatedInfo.port.takeIf { it in 1..65535 } ?: return
+                if (api34Callbacks[key] !== this) return
+                val host = extractPreferredIp(updatedInfo.hostAddresses)
+                val port = updatedInfo.port.takeIf { it in 1..65535 }
+                if (host == null || port == null) {
+                    if (resolved.remove(key) != null) publish()
+                    return
+                }
                 val name = updatedInfo.serviceName ?: serviceName
                 resolved[key] = DiscoveredEndpoint(
                     id = "${spec.source.key}:$name:$port",
@@ -183,18 +212,21 @@ class NsdDiscoveryProvider(context: Context) : DiscoveryProvider {
             }
 
             override fun onServiceLost() {
+                if (api34Callbacks[key] !== this) return
                 if (resolved.remove(key) != null) {
                     publish()
                 }
             }
 
-            override fun onServiceInfoCallbackUnregistered() = Unit
+            override fun onServiceInfoCallbackUnregistered() {
+                api34Callbacks.remove(key, this)
+            }
         }
         api34Callbacks[key] = callback
         try {
             manager.registerServiceInfoCallback(serviceInfo, callbackExecutor, callback)
         } catch (_: Exception) {
-            api34Callbacks.remove(key)
+            api34Callbacks.remove(key, callback)
         }
     }
 
@@ -211,6 +243,11 @@ class NsdDiscoveryProvider(context: Context) : DiscoveryProvider {
     private suspend fun resolveLegacy(pending: PendingResolve) {
         val manager = nsdManager ?: return
         repeat(2) { attempt ->
+            synchronized(lock) {
+                if (activeListeners[pending.serviceType] !== pending.listener ||
+                    serviceGenerations[pending.key] != pending.gen
+                ) return
+            }
             val result = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
                 suspendCancellableCoroutine<LegacyOutcome> { cont ->
                     @Suppress("DEPRECATION")
@@ -251,8 +288,14 @@ class NsdDiscoveryProvider(context: Context) : DiscoveryProvider {
             }
             when (result) {
                 is LegacyOutcome.Ok -> {
-                    resolved["${pending.serviceType}:${result.endpoint.serviceName}"] = result.endpoint
-                    publish()
+                    synchronized(lock) {
+                        if (activeListeners[pending.serviceType] === pending.listener &&
+                            serviceGenerations[pending.key] == pending.gen
+                        ) {
+                            resolved[pending.key] = result.endpoint
+                            publish()
+                        }
+                    }
                     return
                 }
                 is LegacyOutcome.Failed -> {

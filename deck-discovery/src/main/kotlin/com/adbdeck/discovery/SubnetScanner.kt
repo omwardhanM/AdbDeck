@@ -8,14 +8,15 @@ import com.adbdeck.core.ports.SystemClock
 import com.adbdeck.core.validation.EndpointParser
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 
 fun interface PortProbe {
@@ -47,6 +48,12 @@ class SubnetScanner(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clock: Clock = SystemClock
 ) {
+    init {
+        require(concurrency in 1..128) { "concurrency must be in 1..128, got $concurrency" }
+        require(timeoutMs > 0) { "timeoutMs must be > 0, got $timeoutMs" }
+        require(port in 1..65535) { "port must be in 1..65535, got $port" }
+    }
+
     suspend fun scan(
         subnetPrefix: String,
         excludeHost: String? = null,
@@ -58,21 +65,29 @@ class SubnetScanner(
         require(EndpointParser.isValidSubnetPrefix(cleanPrefix)) {
             "Invalid IPv4 /24 subnet prefix: \"$subnetPrefix\""
         }
-        val candidates = hosts
-            .filter { it in 1..254 }
-            .map { "$cleanPrefix.$it" }
-            .filter { it != excludeHost }
+        val candidates = ArrayList<String>(hosts.count().coerceAtMost(254))
+        for (octet in hosts) {
+            if (octet !in 1..254) continue
+            val host = "$cleanPrefix.$octet"
+            if (host != excludeHost) candidates.add(host)
+        }
 
         val total = candidates.size
+        val nextIndex = AtomicInteger(0)
         val scanned = AtomicInteger(0)
-        val semaphore = Semaphore(concurrency)
+        val results = Collections.synchronizedList(mutableListOf<DiscoveredEndpoint>())
         onProgress(0, total)
 
-        candidates.map { host ->
-            async(ioDispatcher) {
-                val found = semaphore.withPermit {
-                    if (probe.isPortOpen(host, port, timeoutMs)) {
-                        DiscoveredEndpoint(
+        val workerCount = minOf(concurrency, total)
+        val workers = List(workerCount) {
+            launch(ioDispatcher) {
+                while (currentCoroutineContext().isActive) {
+                    val idx = nextIndex.getAndIncrement()
+                    if (idx >= total) break
+                    val host = candidates[idx]
+                    val open = probe.isPortOpen(host, port, timeoutMs)
+                    if (open && currentCoroutineContext().isActive) {
+                        val endpoint = DiscoveredEndpoint(
                             id = "probe:$host:$port",
                             host = host,
                             port = port,
@@ -81,14 +96,17 @@ class SubnetScanner(
                             requiresTls = false,
                             isReachable = true,
                             discoveredAtMs = clock.nowMs()
-                        ).also(onFound)
-                    } else {
-                        null
+                        )
+                        results.add(endpoint)
+                        onFound(endpoint)
+                    }
+                    if (currentCoroutineContext().isActive) {
+                        onProgress(scanned.incrementAndGet(), total)
                     }
                 }
-                onProgress(scanned.incrementAndGet(), total)
-                found
             }
-        }.awaitAll().filterNotNull()
+        }
+        workers.joinAll()
+        ArrayList(results)
     }
 }

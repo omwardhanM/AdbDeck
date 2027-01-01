@@ -29,7 +29,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -63,7 +62,7 @@ class MainActivity : ComponentActivity() {
                     onSelectTab = viewModel::setActiveTab,
                     onLaunchShortcut = viewModel::launchShortcut,
                     onOpenPairing = viewModel::openPairingForDevice,
-                    onReconnectActive = { state.deck.activeDeviceId?.let(viewModel::reconnectDevice) },
+                    onReconnectActive = viewModel::reconnectActive,
                     onDismissBanner = viewModel::dismissBanner
                 )
 
@@ -79,10 +78,8 @@ class MainActivity : ComponentActivity() {
                         onRemoveDevice = viewModel::removeDevice,
                         onOpenPairing = viewModel::openPairingForDevice,
                         onAdoptDiscovered = viewModel::adoptDiscovered,
-                        onAddManualDevice = { endpoint, name, protocol, pairingPort, cb ->
-                            viewModel.addManualDevice(endpoint, name, protocol, pairingPort, onResult = cb)
-                        },
-                        onScanDevices = { viewModel.scanDevices() },
+                        onAddManualDevice = viewModel::addManualDevice,
+                        onScanDevices = viewModel::scanDevices,
                         onCancelScan = viewModel::cancelScan
                     )
                     ActiveSheet.PAIRING -> {
@@ -93,6 +90,8 @@ class MainActivity : ComponentActivity() {
                                 onSubmit = viewModel::submitPairingSecret,
                                 onCancel = viewModel::cancelPairing
                             )
+                        } else {
+                            LaunchedEffect(Unit) { viewModel.closeSheet() }
                         }
                     }
                     ActiveSheet.APPS -> AppsSheet(
@@ -105,7 +104,7 @@ class MainActivity : ComponentActivity() {
                         onTogglePin = viewModel::togglePinApp,
                         onMoveShortcut = viewModel::moveShortcut,
                         onRemoveShortcut = viewModel::removeShortcut,
-                        onReconnectActive = { state.deck.activeDeviceId?.let(viewModel::reconnectDevice) }
+                        onReconnectActive = viewModel::reconnectActive
                     )
                     ActiveSheet.KEYBOARD -> KeyboardSheet(
                         textSkipWarning = state.textSkipWarning,
@@ -120,7 +119,6 @@ class MainActivity : ComponentActivity() {
                         onDynamicColorChange = viewModel::setDynamicColor,
                         onHapticsChange = viewModel::setHapticsEnabled,
                         onKeepRunningInBackgroundChange = viewModel::setKeepRunningInBackground,
-                        onShowRunningNotificationChange = viewModel::setShowRunningNotification,
                         onRefreshPowerState = viewModel::refreshPowerState,
                         onCheckForUpdates = viewModel::checkForUpdates
                     )
