@@ -273,8 +273,8 @@ class FakeAdbdIntegrationTest {
                 crypto = crypto,
                 onAwaitingAuthorization = { awaitingAuthFired = true }
             )
-            assertTrue(res is ConnectResult.Connected)
-            assertTrue(awaitingAuthFired)
+            assertTrue("Expected Connected, got $res", res is ConnectResult.Connected)
+            assertTrue("Expected onAwaitingAuthorization callback", awaitingAuthFired)
             val conn = (res as ConnectResult.Connected).connection
             try {
                 assertTrue(conn.banner.supportsShellV2)
@@ -287,8 +287,9 @@ class FakeAdbdIntegrationTest {
             } finally {
                 conn.close()
             }
-            delay(50L)
-            assertTrue(fake.closedStreamCount.get() >= 1)
+            withTimeout(2_000L) {
+                while (fake.closedStreamCount.get() < 1) delay(10L)
+            }
         }
     }
 

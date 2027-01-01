@@ -203,18 +203,22 @@ class AdbConnection private constructor(
                             val localId = packet.arg1
                             val stream = streams.remove(localId)
                             if (stream != null) {
-                                val peerId = stream.markClosed()
-                                if (peerId != 0) {
-                                    writePacketSafe(AdbProtocol.A_CLSE, localId, peerId)
-                                }
-                                if (keyStream === stream) {
-                                    keyStream = null
-                                }
-                                if (agentStream === stream) {
-                                    agentStream = null
-                                    agentReady = false
-                                    agentReadyDeferred.getAndSet(null)?.complete(false)
-                                    agentPingDeferred.getAndSet(null)?.complete(false)
+                                val peerId = stream.remoteId
+                                try {
+                                    if (peerId != 0 && !stream.isClosed && !closed.get()) {
+                                        writePacketSafe(AdbProtocol.A_CLSE, localId, peerId)
+                                    }
+                                } finally {
+                                    stream.markClosed()
+                                    if (keyStream === stream) {
+                                        keyStream = null
+                                    }
+                                    if (agentStream === stream) {
+                                        agentStream = null
+                                        agentReady = false
+                                        agentReadyDeferred.getAndSet(null)?.complete(false)
+                                        agentPingDeferred.getAndSet(null)?.complete(false)
+                                    }
                                 }
                             }
                         }
