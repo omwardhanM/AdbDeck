@@ -8,7 +8,7 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.3-7F52FF?style=flat&labelColor=1e232e&logo=kotlin&logoColor=white)](#architecture)
 [![License](https://img.shields.io/github/license/omwardhanM/AdbDeck?label=License&style=flat&labelColor=1e232e&color=4b5563)](LICENSE)
 
-A fast, lightweight, performance-oriented **multi-device Android TV & Set-Top Box remote control app** built natively with Kotlin, Jetpack Compose, and **Material 3 Expressive** — designed to work over local Wi-Fi including **Jio STBs** without accounts, cloud relays, or heavy background bloat.
+A fast, lightweight, performance-oriented **multi-device Android TV & Set-Top Box remote control app** built natively with Kotlin, Jetpack Compose, and **Material 3 Expressive** — designed to work over local Wi-Fi including **Android-based STBs and boxes** without accounts, cloud relays, or heavy background bloat.
 
 AdbDeck supports **all three** Android TV / STB pairing and control protocols behind a single UI-agnostic backend (`AdbDeckEngine`), plus a tiny resident `InputAgent` DEX (`5.7 KB`) for near-instant ADB key injection.
 
