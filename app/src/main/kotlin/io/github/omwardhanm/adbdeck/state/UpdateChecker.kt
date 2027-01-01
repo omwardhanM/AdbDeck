@@ -11,7 +11,9 @@ import java.net.URL
 data class AvailableUpdate(
     val version: String,
     val tagName: String,
-    val htmlUrl: String
+    val htmlUrl: String,
+    val downloadUrl: String,
+    val assetLabel: String? = null
 )
 
 sealed interface UpdateCheckResult {
@@ -25,9 +27,10 @@ sealed interface UpdateCheckResult {
  * and the project's existing [MinimalJson] parser.
  */
 object UpdateChecker {
-    const val RELEASES_URL = "https://github.com/omwardhanM/AdbDeck/releases"
     const val LATEST_RELEASE_API_URL = "https://api.github.com/repos/omwardhanM/AdbDeck/releases/latest"
     private const val ALLOWED_URL_PREFIX = "https://github.com/omwardhanM/AdbDeck/"
+    private const val ALLOWED_DOWNLOAD_PREFIX = "https://github.com/omwardhanM/AdbDeck/releases/download/"
+    private val KNOWN_APK_ABIS = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
     private const val TIMEOUT_MS = 6_000
     private const val MAX_RESPONSE_BYTES = 128 * 1024
 
@@ -76,7 +79,11 @@ object UpdateChecker {
         return false
     }
 
-    fun parseLatestRelease(json: String, currentVersion: String): UpdateCheckResult {
+    fun parseLatestRelease(
+        json: String,
+        currentVersion: String,
+        preferredAbis: List<String> = emptyList()
+    ): UpdateCheckResult {
         val root = MinimalJson.parse(json) as? JsonValue.Obj
             ?: return UpdateCheckResult.Failed("Unexpected response from GitHub.")
 
@@ -96,11 +103,14 @@ object UpdateChecker {
 
         val normalized = normalizeVersion(tagName)
         return if (isNewerVersion(normalized, currentVersion)) {
+            val selectedAsset = selectBestApkAsset(root.arr("assets"), preferredAbis)
             UpdateCheckResult.UpdateAvailable(
                 AvailableUpdate(
                     version = normalized,
                     tagName = tagName,
-                    htmlUrl = htmlUrl
+                    htmlUrl = htmlUrl,
+                    downloadUrl = selectedAsset?.first ?: htmlUrl,
+                    assetLabel = selectedAsset?.second
                 )
             )
         } else {
@@ -108,9 +118,38 @@ object UpdateChecker {
         }
     }
 
+    internal fun selectBestApkAsset(
+        assets: JsonValue.Arr?,
+        preferredAbis: List<String>
+    ): Pair<String, String>? {
+        val valid = assets?.items
+            ?.mapNotNull { item ->
+                val obj = item as? JsonValue.Obj ?: return@mapNotNull null
+                val name = obj.string("name")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                val url = obj.string("browser_download_url")?.trim().orEmpty()
+                val state = obj.string("state")?.lowercase()
+                if (!name.lowercase().endsWith(".apk")) return@mapNotNull null
+                if (state != null && state != "uploaded") return@mapNotNull null
+                if (!url.startsWith(ALLOWED_DOWNLOAD_PREFIX)) return@mapNotNull null
+                name to url
+            }
+            .orEmpty()
+        if (valid.isEmpty()) return null
+
+        for (rawAbi in preferredAbis) {
+            val abi = rawAbi.trim().lowercase()
+            if (abi !in KNOWN_APK_ABIS) continue
+            val match = valid.firstOrNull { (name, _) -> name.lowercase().endsWith("-$abi.apk") }
+            if (match != null) return match.second to abi
+        }
+        val universal = valid.firstOrNull { (name, _) -> name.lowercase().endsWith("-universal.apk") }
+        return universal?.let { it.second to "universal" }
+    }
+
     suspend fun fetchLatestRelease(
         currentVersion: String,
-        userAgent: String
+        userAgent: String,
+        preferredAbis: List<String> = emptyList()
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
         var connection: HttpURLConnection? = null
         try {
@@ -134,7 +173,7 @@ object UpdateChecker {
                     val body = connection.inputStream.use { input ->
                         readBoundedUtf8(input, MAX_RESPONSE_BYTES)
                     } ?: return@withContext UpdateCheckResult.Failed("Release response was too large.")
-                    parseLatestRelease(body, currentVersion)
+                    parseLatestRelease(body, currentVersion, preferredAbis)
                 }
                 HttpURLConnection.HTTP_NOT_FOUND ->
                     UpdateCheckResult.Failed("No published release found.")

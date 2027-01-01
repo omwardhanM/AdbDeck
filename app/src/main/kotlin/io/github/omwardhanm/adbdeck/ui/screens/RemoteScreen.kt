@@ -1006,7 +1006,7 @@ private fun TopDeviceBar(
                     ProtocolBadge(text = DeckUiFormat.protocolBadge(active.device.endpoint.protocol))
                     Spacer(modifier = Modifier.width(2.dp))
                 }
-                val nearbyCount = state.deck.nearby.size
+                val nearbyCount = state.unseenNearbyCount
                 BadgedBox(
                     badge = {
                         if (nearbyCount > 0) {
@@ -1017,7 +1017,7 @@ private fun TopDeviceBar(
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
                         contentDescription = if (nearbyCount > 0) {
-                            "Switch device, $nearbyCount nearby"
+                            "Switch device, $nearbyCount new nearby"
                         } else {
                             "Switch device"
                         },

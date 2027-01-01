@@ -1,9 +1,11 @@
 package io.github.omwardhanm.adbdeck.state
 
 import android.app.Application
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.omwardhanm.adbdeck.BuildConfig
+import io.github.omwardhanm.adbdeck.service.KeepAliveService
 import com.adbdeck.android.AndroidAdbDeckFactory
 import com.adbdeck.core.model.ConnectionStatus
 import com.adbdeck.core.model.DeckEvent
@@ -35,21 +37,29 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
 
     private val bannerSeq = AtomicLong(0L)
     private var bannerJob: Job? = null
+    private var lastKeepAliveSignature: String? = null
+    // Hold a strong ref here so KeepAliveService's WeakReference isn't GC'd while ViewModel lives.
+    private val disconnectHandler: () -> Unit = { disconnectAllConnected() }
 
     private val _uiState = MutableStateFlow(
         DeckUiState(
             themeMode = prefs.loadThemeMode(),
             dynamicColor = prefs.loadDynamicColor(),
             hapticsEnabled = prefs.loadHapticsEnabled(),
+            keepRunningInBackground = prefs.loadKeepRunningInBackground(),
+            showRunningNotification = prefs.loadShowRunningNotification(),
+            seenNearbyKeys = prefs.loadSeenNearbyKeys(),
             activeTab = prefs.loadLastTab()
         )
     )
     val uiState: StateFlow<DeckUiState> = _uiState.asStateFlow()
 
     init {
+        KeepAliveService.setDisconnectCallback(disconnectHandler)
         engine.start()
         viewModelScope.launch {
             engine.state.collect { deck ->
+                var newlySeen: Set<String>? = null
                 _uiState.update { current ->
                     val pairing = current.pairing?.let { p ->
                         val status = deck.devices.firstOrNull { it.device.id == p.deviceId }?.status
@@ -59,11 +69,20 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
                             p
                         }
                     }
+                    val nextSeen = if (current.activeSheet == ActiveSheet.DEVICES && deck.nearby.isNotEmpty()) {
+                        mergeSeenNearbyKeys(current.seenNearbyKeys, deck.nearby)?.also { newlySeen = it }
+                            ?: current.seenNearbyKeys
+                    } else {
+                        current.seenNearbyKeys
+                    }
                     current.copy(
                         deck = deck,
-                        pairing = pairing
+                        pairing = pairing,
+                        seenNearbyKeys = nextSeen
                     )
                 }
+                newlySeen?.let(prefs::saveSeenNearbyKeys)
+                syncKeepAlive()
             }
         }
         viewModelScope.launch {
@@ -72,15 +91,20 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onForeground() {
+        KeepAliveService.setAppInForeground(true)
         engine.onForeground()
+        syncKeepAlive(force = true)
     }
 
     fun onBackground() {
+        KeepAliveService.setAppInForeground(false)
         engine.onBackground()
     }
 
     override fun onCleared() {
         super.onCleared()
+        KeepAliveService.setDisconnectCallback(null)
+        KeepAliveService.stop(getApplication())
         // Dedicated scope because viewModelScope is already cancelled in onCleared().
         CoroutineScope(Dispatchers.IO).launch {
             engine.shutdown()
@@ -104,13 +128,35 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(hapticsEnabled = enabled) }
     }
 
+    fun setKeepRunningInBackground(enabled: Boolean) {
+        prefs.saveKeepRunningInBackground(enabled)
+        _uiState.update { it.copy(keepRunningInBackground = enabled) }
+        syncKeepAlive(force = true)
+    }
+
+    fun setShowRunningNotification(enabled: Boolean) {
+        prefs.saveShowRunningNotification(enabled)
+        _uiState.update { it.copy(showRunningNotification = enabled) }
+        syncKeepAlive(force = true)
+    }
+
     fun setActiveTab(tab: DeckTab) {
         prefs.saveLastTab(tab)
         _uiState.update { it.copy(activeTab = tab) }
     }
 
     fun openSheet(sheet: ActiveSheet) {
-        _uiState.update { it.copy(activeSheet = sheet) }
+        var newlySeen: Set<String>? = null
+        _uiState.update { current ->
+            val nextSeen = if (sheet == ActiveSheet.DEVICES && current.deck.nearby.isNotEmpty()) {
+                mergeSeenNearbyKeys(current.seenNearbyKeys, current.deck.nearby)?.also { newlySeen = it }
+                    ?: current.seenNearbyKeys
+            } else {
+                current.seenNearbyKeys
+            }
+            current.copy(activeSheet = sheet, seenNearbyKeys = nextSeen)
+        }
+        newlySeen?.let(prefs::saveSeenNearbyKeys)
         if (sheet == ActiveSheet.APPS) {
             val activeId = _uiState.value.deck.activeDeviceId
             if (activeId != null && _uiState.value.apps.loadedForDeviceId != activeId) {
@@ -211,6 +257,16 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
 
     fun disconnectDevice(deviceId: DeviceId) {
         viewModelScope.launch { engine.disconnect(deviceId) }
+    }
+
+    private fun disconnectAllConnected() {
+        val connectedIds = _uiState.value.deck.devices
+            .filter { it.status is ConnectionStatus.Connected }
+            .map { it.device.id }
+        if (connectedIds.isEmpty()) return
+        viewModelScope.launch {
+            connectedIds.forEach { engine.disconnect(it) }
+        }
     }
 
     fun reconnectDevice(deviceId: DeviceId) {
@@ -486,7 +542,8 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val result = UpdateChecker.fetchLatestRelease(
                 currentVersion = BuildConfig.VERSION_NAME,
-                userAgent = "AdbDeck/${BuildConfig.VERSION_NAME}"
+                userAgent = "AdbDeck/${BuildConfig.VERSION_NAME}",
+                preferredAbis = Build.SUPPORTED_ABIS.toList()
             )
             _uiState.update { current ->
                 when (result) {
@@ -586,6 +643,39 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
             is DeckEvent.AppsLoaded,
             is DeckEvent.VolumeChanged -> Unit
         }
+    }
+
+    private fun mergeSeenNearbyKeys(
+        existing: Set<String>,
+        nearby: List<DiscoveredEndpoint>
+    ): Set<String>? {
+        val keys = nearby.map(DeckUiFormat::nearbyKey)
+        if (keys.all { it in existing }) return null
+        return HashSet(existing).apply { addAll(keys) }
+    }
+
+    private fun syncKeepAlive(force: Boolean = false) {
+        val snap = _uiState.value
+        val connected = snap.deck.devices.filter { it.status is ConnectionStatus.Connected }
+        if (!snap.keepRunningInBackground || connected.isEmpty()) {
+            if (lastKeepAliveSignature != null || force) {
+                lastKeepAliveSignature = null
+                KeepAliveService.stop(getApplication())
+            }
+            return
+        }
+        val activeConnected = connected.firstOrNull { it.isActive } ?: connected.first()
+        val title = if (connected.size == 1) {
+            "Connected to ${activeConnected.device.displayName}"
+        } else {
+            "${connected.size} devices connected"
+        }
+        val subtitle = "${DeckUiFormat.protocolBadge(activeConnected.device.endpoint.protocol)} · Keeping connection active"
+        val minimal = !snap.showRunningNotification
+        val sig = "$minimal|$title|$subtitle"
+        if (!force && sig == lastKeepAliveSignature) return
+        lastKeepAliveSignature = sig
+        KeepAliveService.sync(getApplication(), title, subtitle, minimal)
     }
 
     private fun pWithError(p: PairingSheetState?, message: String): PairingSheetState? =

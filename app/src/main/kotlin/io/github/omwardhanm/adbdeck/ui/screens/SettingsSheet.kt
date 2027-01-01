@@ -37,6 +37,7 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -51,7 +52,6 @@ import io.github.omwardhanm.adbdeck.BuildConfig
 import io.github.omwardhanm.adbdeck.state.DeckUiFormat
 import io.github.omwardhanm.adbdeck.state.DeckUiState
 import io.github.omwardhanm.adbdeck.state.ThemeMode
-import io.github.omwardhanm.adbdeck.state.UpdateChecker
 import io.github.omwardhanm.adbdeck.ui.components.ExpressiveConnectedToggleRow
 import io.github.omwardhanm.adbdeck.ui.components.ProtocolBadge
 import io.github.omwardhanm.adbdeck.ui.components.RemoteGlyph
@@ -69,6 +69,8 @@ fun SettingsSheet(
     onThemeModeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onHapticsChange: (Boolean) -> Unit,
+    onKeepRunningInBackgroundChange: (Boolean) -> Unit,
+    onShowRunningNotificationChange: (Boolean) -> Unit,
     onRefreshPowerState: () -> Unit,
     onCheckForUpdates: () -> Unit
 ) {
@@ -134,6 +136,27 @@ fun SettingsSheet(
                         subtitle = "Subtle tick feedback on key presses",
                         checked = state.hapticsEnabled,
                         onCheckedChange = onHapticsChange
+                    )
+                    HorizontalDivider(
+                        color = cs.outlineVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.padding(vertical = 2.dp)
+                    )
+                    SettingSwitchRow(
+                        title = "Keep running in background",
+                        subtitle = "Stay connected when switching apps (no extra permission)",
+                        checked = state.keepRunningInBackground,
+                        onCheckedChange = onKeepRunningInBackgroundChange
+                    )
+                    SettingSwitchRow(
+                        title = "Running notification",
+                        subtitle = if (state.showRunningNotification) {
+                            "Show ongoing notification with Disconnect action"
+                        } else {
+                            "Minimal silent mode (no status-bar icon)"
+                        },
+                        checked = state.showRunningNotification,
+                        enabled = state.keepRunningInBackground,
+                        onCheckedChange = onShowRunningNotificationChange
                     )
                 }
             }
@@ -275,20 +298,30 @@ fun SettingsSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    text = "Update ${update.available.tagName} available",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = cs.onPrimaryContainer,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Update ${update.available.tagName} available",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = cs.onPrimaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = update.available.assetLabel?.let { "APK · $it" } ?: "Release page",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onPrimaryContainer.copy(alpha = 0.8f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Button(
-                                    onClick = { openUrl(update.available.htmlUrl) },
+                                    onClick = { openUrl(update.available.downloadUrl) },
                                     shapes = ButtonDefaults.shapes(),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                                 ) {
-                                    Text("Open", maxLines = 1)
+                                    RemoteIcon(RemoteGlyph.DOWNLOAD, size = 15.dp)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Download", maxLines = 1)
                                 }
                             }
                         }
@@ -300,47 +333,32 @@ fun SettingsSheet(
                         )
                     }
 
-                    val buttonPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    FilledTonalButton(
+                        onClick = onCheckForUpdates,
+                        enabled = !update.checking,
+                        shapes = ButtonDefaults.shapes(),
+                        contentPadding = buttonPadding,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        FilledTonalButton(
-                            onClick = onCheckForUpdates,
-                            enabled = !update.checking,
-                            shapes = ButtonDefaults.shapes(),
-                            contentPadding = buttonPadding,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            if (update.checking) {
-                                CircularProgressIndicator(
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (update.checking) "Checking…" else "Check update",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        if (update.checking) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
-                        FilledTonalButton(
-                            onClick = { openUrl(UpdateChecker.RELEASES_URL) },
-                            shapes = ButtonDefaults.shapes(),
-                            contentPadding = buttonPadding,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            RemoteIcon(RemoteGlyph.DOWNLOAD, size = 16.dp)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Releases", maxLines = 1)
-                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (update.checking) "Checking…" else "Check update",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     Row(
@@ -379,15 +397,17 @@ private fun SettingSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
+            .padding(vertical = 8.dp)
+            .alpha(if (enabled) 1f else 0.5f),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(text = title, style = MaterialTheme.typography.titleMedium)
             Text(
                 text = subtitle,
@@ -395,7 +415,7 @@ private fun SettingSwitchRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
     }
 }
 

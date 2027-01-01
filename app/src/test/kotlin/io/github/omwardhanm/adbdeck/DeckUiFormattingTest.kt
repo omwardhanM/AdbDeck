@@ -11,6 +11,8 @@ import com.adbdeck.core.model.DeviceProfile
 import com.adbdeck.core.model.DeviceProtocol
 import com.adbdeck.core.model.DeviceRecord
 import com.adbdeck.core.model.DeviceState
+import com.adbdeck.core.model.DiscoveredEndpoint
+import com.adbdeck.core.model.DiscoverySource
 import com.adbdeck.core.model.KeyGroup
 import com.adbdeck.core.model.PairingChallenge
 import com.adbdeck.core.model.PowerState
@@ -106,5 +108,40 @@ class DeckUiFormattingTest {
             )
         )
         assertTrue(ui.showStbColorRow)
+    }
+
+    @Test
+    fun nearbyKeyAndUnseenNearbyCount() {
+        val probeEp = DiscoveredEndpoint(
+            id = "subnet_probe:192.168.29.201:5555",
+            host = "192.168.29.201",
+            port = 5555,
+            serviceName = "192.168.29.201",
+            source = DiscoverySource.SUBNET_PROBE
+        )
+        val mdnsSameEp = DiscoveredEndpoint(
+            id = "mdns_adb:adb-STBSERIAL1:5555",
+            host = "192.168.29.201",
+            port = 5555,
+            serviceName = "adb-STBSERIAL1",
+            source = DiscoverySource.MDNS_ADB
+        )
+        val tvEp = DiscoveredEndpoint(
+            id = "mdns_atv_remote2:Living Room TV:6466",
+            host = "192.168.29.202",
+            port = 6466,
+            serviceName = "Living Room TV",
+            source = DiscoverySource.MDNS_ATV_REMOTE2
+        )
+
+        assertEquals(DeckUiFormat.nearbyKey(probeEp), DeckUiFormat.nearbyKey(mdnsSameEp))
+        val ui = DeckUiState(
+            deck = DeckState(nearby = listOf(mdnsSameEp, tvEp)),
+            seenNearbyKeys = setOf(DeckUiFormat.nearbyKey(probeEp))
+        )
+        assertEquals(1, ui.unseenNearbyCount)
+
+        val allSeen = ui.copy(seenNearbyKeys = setOf(DeckUiFormat.nearbyKey(probeEp), DeckUiFormat.nearbyKey(tvEp)))
+        assertEquals(0, allSeen.unseenNearbyCount)
     }
 }

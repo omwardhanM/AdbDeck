@@ -6,6 +6,7 @@ import com.adbdeck.core.model.DeckState
 import com.adbdeck.core.model.DeviceId
 import com.adbdeck.core.model.DeviceProfile
 import com.adbdeck.core.model.DeviceProtocol
+import com.adbdeck.core.model.DiscoveredEndpoint
 import com.adbdeck.core.model.KeyGroup
 import com.adbdeck.core.model.PairingChallenge
 import com.adbdeck.core.model.PowerState
@@ -81,6 +82,9 @@ data class DeckUiState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val dynamicColor: Boolean = true,
     val hapticsEnabled: Boolean = true,
+    val keepRunningInBackground: Boolean = false,
+    val showRunningNotification: Boolean = false,
+    val seenNearbyKeys: Set<String> = emptySet(),
     val activeTab: DeckTab = DeckTab.DECK,
     val activeSheet: ActiveSheet = ActiveSheet.NONE,
     val apps: AppsSheetState = AppsSheetState(),
@@ -94,9 +98,15 @@ data class DeckUiState(
 
     val showStbColorRow: Boolean
         get() = DeckUiFormat.isStbProfile(deck.activeDevice?.device?.profile)
+
+    val unseenNearbyCount: Int
+        get() = deck.nearby.count { DeckUiFormat.nearbyKey(it) !in seenNearbyKeys }
 }
 
 object DeckUiFormat {
+    fun nearbyKey(endpoint: DiscoveredEndpoint): String =
+        "${endpoint.protocol.key}:${endpoint.host}:${endpoint.port}"
+
     fun protocolBadge(protocol: DeviceProtocol): String = when (protocol) {
         DeviceProtocol.ADB_TCP -> "ADB"
         DeviceProtocol.ATV_V2 -> "ATV"

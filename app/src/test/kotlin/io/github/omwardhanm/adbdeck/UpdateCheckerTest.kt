@@ -69,4 +69,82 @@ class UpdateCheckerTest {
         assertTrue(UpdateChecker.parseLatestRelease(badHost, "1.0.1") is UpdateCheckResult.Failed)
         assertTrue(UpdateChecker.parseLatestRelease("not json", "1.0.1") is UpdateCheckResult.Failed)
     }
+
+    @Test
+    fun parseLatestReleaseSelectsMatchingAbiAssetOrUniversal() {
+        val json = """
+            {
+              "tag_name": "v1.0.3",
+              "html_url": "https://github.com/omwardhanM/AdbDeck/releases/tag/v1.0.3",
+              "draft": false,
+              "prerelease": false,
+              "assets": [
+                {
+                  "name": "AdbDeck-v1.0.3-armeabi-v7a.apk",
+                  "browser_download_url": "https://github.com/omwardhanM/AdbDeck/releases/download/v1.0.3/AdbDeck-v1.0.3-armeabi-v7a.apk",
+                  "state": "uploaded"
+                },
+                {
+                  "name": "AdbDeck-v1.0.3-arm64-v8a.apk",
+                  "browser_download_url": "https://github.com/omwardhanM/AdbDeck/releases/download/v1.0.3/AdbDeck-v1.0.3-arm64-v8a.apk",
+                  "state": "uploaded"
+                },
+                {
+                  "name": "AdbDeck-v1.0.3-x86_64.apk",
+                  "browser_download_url": "https://github.com/omwardhanM/AdbDeck/releases/download/v1.0.3/AdbDeck-v1.0.3-x86_64.apk",
+                  "state": "uploaded"
+                },
+                {
+                  "name": "AdbDeck-v1.0.3-universal.apk",
+                  "browser_download_url": "https://github.com/omwardhanM/AdbDeck/releases/download/v1.0.3/AdbDeck-v1.0.3-universal.apk",
+                  "state": "uploaded"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val arm64 = (UpdateChecker.parseLatestRelease(json, "1.0.2", listOf("arm64-v8a", "armeabi-v7a"))
+            as UpdateCheckResult.UpdateAvailable).update
+        assertEquals("arm64-v8a", arm64.assetLabel)
+        assertTrue(arm64.downloadUrl.endsWith("AdbDeck-v1.0.3-arm64-v8a.apk"))
+
+        val arm32 = (UpdateChecker.parseLatestRelease(json, "1.0.2", listOf("armeabi-v7a"))
+            as UpdateCheckResult.UpdateAvailable).update
+        assertEquals("armeabi-v7a", arm32.assetLabel)
+        assertTrue(arm32.downloadUrl.endsWith("AdbDeck-v1.0.3-armeabi-v7a.apk"))
+
+        val x86 = (UpdateChecker.parseLatestRelease(json, "1.0.2", listOf("x86_64"))
+            as UpdateCheckResult.UpdateAvailable).update
+        assertEquals("x86_64", x86.assetLabel)
+        assertTrue(x86.downloadUrl.endsWith("AdbDeck-v1.0.3-x86_64.apk"))
+
+        val fallback = (UpdateChecker.parseLatestRelease(json, "1.0.2", listOf("riscv64"))
+            as UpdateCheckResult.UpdateAvailable).update
+        assertEquals("universal", fallback.assetLabel)
+        assertTrue(fallback.downloadUrl.endsWith("AdbDeck-v1.0.3-universal.apk"))
+    }
+
+    @Test
+    fun parseLatestReleaseFallsBackToHtmlUrlWhenAssetUrlUntrusted() {
+        val json = """
+            {
+              "tag_name": "v1.0.3",
+              "html_url": "https://github.com/omwardhanM/AdbDeck/releases/tag/v1.0.3",
+              "draft": false,
+              "prerelease": false,
+              "assets": [
+                {
+                  "name": "AdbDeck-v1.0.3-arm64-v8a.apk",
+                  "browser_download_url": "https://evil.example.com/AdbDeck-v1.0.3-arm64-v8a.apk",
+                  "state": "uploaded"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val update = (UpdateChecker.parseLatestRelease(json, "1.0.2", listOf("arm64-v8a"))
+            as UpdateCheckResult.UpdateAvailable).update
+        assertEquals(update.htmlUrl, update.downloadUrl)
+        assertEquals(null, update.assetLabel)
+    }
 }
