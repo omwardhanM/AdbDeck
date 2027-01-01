@@ -119,7 +119,8 @@ class MainActivity : ComponentActivity() {
                         onThemeModeChange = viewModel::setThemeMode,
                         onDynamicColorChange = viewModel::setDynamicColor,
                         onHapticsChange = viewModel::setHapticsEnabled,
-                        onRefreshPowerState = viewModel::refreshPowerState
+                        onRefreshPowerState = viewModel::refreshPowerState,
+                        onCheckForUpdates = viewModel::checkForUpdates
                     )
                 }
             }

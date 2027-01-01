@@ -70,6 +70,12 @@ data class PairingSheetState(
     val busy: Boolean = false
 )
 
+data class UpdateUiState(
+    val checking: Boolean = false,
+    val available: AvailableUpdate? = null,
+    val statusMessage: String? = null
+)
+
 data class DeckUiState(
     val deck: DeckState = DeckState(),
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -79,6 +85,7 @@ data class DeckUiState(
     val activeSheet: ActiveSheet = ActiveSheet.NONE,
     val apps: AppsSheetState = AppsSheetState(),
     val pairing: PairingSheetState? = null,
+    val update: UpdateUiState = UpdateUiState(),
     val banner: StatusBanner? = null,
     val textSkipWarning: String? = null
 ) {
@@ -159,6 +166,12 @@ object DeckUiFormat {
         } else {
             "Connect to a TV or STB to browse installed apps."
         }
+
+    fun appsUnsupportedMessage(protocol: DeviceProtocol?, deviceName: String?): String {
+        val proto = protocol?.let { protocolBadge(it) } ?: "this protocol"
+        val target = deviceName?.takeIf { it.isNotBlank() } ?: "this device"
+        return "Installed app browsing isn't supported over $proto on $target. Use pinned shortcuts or switch to ADB (port 5555)."
+    }
 
     fun capabilityBadges(
         shellV2: Boolean,

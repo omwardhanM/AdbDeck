@@ -38,7 +38,8 @@ fun ProtocolBadge(
     text: String,
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.secondaryContainer,
-    contentColor: Color = MaterialTheme.colorScheme.onSecondaryContainer
+    contentColor: Color = MaterialTheme.colorScheme.onSecondaryContainer,
+    uppercase: Boolean = true
 ) {
     Box(
         modifier = modifier
@@ -48,7 +49,7 @@ fun ProtocolBadge(
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = text.uppercase(),
+            text = if (uppercase) text.uppercase() else text,
             style = MaterialTheme.typography.labelSmall,
             color = contentColor
         )

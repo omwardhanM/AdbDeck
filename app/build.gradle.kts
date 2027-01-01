@@ -20,7 +20,7 @@ val hasReleaseSigning = !ksPath.isNullOrBlank() &&
     !ksAlias.isNullOrBlank() &&
     !ksKeyPass.isNullOrBlank()
 
-val baseVersionCode = 1
+val baseVersionCode = 2
 
 android {
     namespace = "io.github.omwardhanm.adbdeck"
@@ -31,7 +31,7 @@ android {
         minSdk = 24
         targetSdk = 36
         versionCode = baseVersionCode
-        versionName = "1.0.0"
+        versionName = "1.0.1"
     }
 
     signingConfigs {

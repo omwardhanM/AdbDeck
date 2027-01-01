@@ -31,11 +31,13 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -86,7 +88,10 @@ fun DeviceBaySheet(
     onCancelScan: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+    )
     val scrollState = rememberScrollState()
 
     var showAddForm by remember { mutableStateOf(state.deck.devices.isEmpty()) }
@@ -444,25 +449,31 @@ private fun SavedDeviceCard(
             ) {
                 StatusDot(color = dotColor, size = 9.dp)
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = devState.device.displayName,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = devState.device.displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (devState.isActive) {
+                            ProtocolBadge(
+                                text = "Active",
+                                containerColor = cs.primary.copy(alpha = 0.16f),
+                                contentColor = cs.primary
+                            )
+                        }
+                    }
                     Text(
                         text = "${devState.device.endpoint.host}:${devState.device.endpoint.port} · ${DeckUiFormat.statusLabel(status)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = if (devState.isActive) cs.onSecondaryContainer.copy(alpha = 0.8f) else cs.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (devState.isActive) {
-                    ProtocolBadge(
-                        text = "Active",
-                        containerColor = cs.primary.copy(alpha = 0.16f),
-                        contentColor = cs.primary
                     )
                 }
                 ProtocolBadge(
@@ -473,9 +484,13 @@ private fun SavedDeviceCard(
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (isConnected) {
-                    FilledTonalButton(
+                    OutlinedButton(
                         onClick = onToggleConnect,
-                        shapes = ButtonDefaults.shapes()
+                        shapes = ButtonDefaults.shapes(),
+                        border = BorderStroke(1.dp, if (devState.isActive) cs.outline else cs.outlineVariant),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = if (devState.isActive) cs.onSecondaryContainer else cs.onSurface
+                        )
                     ) {
                         Text("Disconnect")
                     }

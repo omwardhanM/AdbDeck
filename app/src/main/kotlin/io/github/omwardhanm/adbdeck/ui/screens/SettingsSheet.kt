@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,7 +17,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
@@ -26,10 +29,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,12 +44,14 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import io.github.omwardhanm.adbdeck.BuildConfig
 import io.github.omwardhanm.adbdeck.state.DeckUiFormat
 import io.github.omwardhanm.adbdeck.state.DeckUiState
 import io.github.omwardhanm.adbdeck.state.ThemeMode
+import io.github.omwardhanm.adbdeck.state.UpdateChecker
 import io.github.omwardhanm.adbdeck.ui.components.ExpressiveConnectedToggleRow
 import io.github.omwardhanm.adbdeck.ui.components.ProtocolBadge
 import io.github.omwardhanm.adbdeck.ui.components.RemoteGlyph
@@ -63,10 +69,14 @@ fun SettingsSheet(
     onThemeModeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onHapticsChange: (Boolean) -> Unit,
-    onRefreshPowerState: () -> Unit
+    onRefreshPowerState: () -> Unit,
+    onCheckForUpdates: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+    )
     val uriHandler = LocalUriHandler.current
     val active = state.deck.activeDevice
 
@@ -219,7 +229,8 @@ fun SettingsSheet(
                         ProtocolBadge(
                             text = "v${BuildConfig.VERSION_NAME}",
                             containerColor = cs.primaryContainer,
-                            contentColor = cs.onPrimaryContainer
+                            contentColor = cs.onPrimaryContainer,
+                            uppercase = false
                         )
                     }
 
@@ -252,6 +263,86 @@ fun SettingsSheet(
                         color = cs.onSurface
                     )
 
+                    val update = state.update
+                    if (update.available != null) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = cs.primaryContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Update ${update.available.tagName} available",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = cs.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    onClick = { openUrl(update.available.htmlUrl) },
+                                    shapes = ButtonDefaults.shapes(),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                ) {
+                                    Text("Open", maxLines = 1)
+                                }
+                            }
+                        }
+                    } else if (update.statusMessage != null) {
+                        Text(
+                            text = update.statusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+
+                    val buttonPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = onCheckForUpdates,
+                            enabled = !update.checking,
+                            shapes = ButtonDefaults.shapes(),
+                            contentPadding = buttonPadding,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (update.checking) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (update.checking) "Checking…" else "Check update",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = { openUrl(UpdateChecker.RELEASES_URL) },
+                            shapes = ButtonDefaults.shapes(),
+                            contentPadding = buttonPadding,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            RemoteIcon(RemoteGlyph.DOWNLOAD, size = 16.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Releases", maxLines = 1)
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -259,6 +350,7 @@ fun SettingsSheet(
                         FilledTonalButton(
                             onClick = { openUrl(GITHUB_REPO_URL) },
                             shapes = ButtonDefaults.shapes(),
+                            contentPadding = buttonPadding,
                             modifier = Modifier.weight(1f)
                         ) {
                             RemoteIcon(RemoteGlyph.CODE, size = 16.dp)
@@ -268,6 +360,7 @@ fun SettingsSheet(
                         FilledTonalButton(
                             onClick = { openUrl(FEEDBACK_URL) },
                             shapes = ButtonDefaults.shapes(),
+                            contentPadding = buttonPadding,
                             modifier = Modifier.weight(1f)
                         ) {
                             RemoteIcon(RemoteGlyph.FEEDBACK, size = 16.dp)

@@ -56,6 +56,14 @@ class DeckUiFormattingTest {
             "Connect to a TV or STB to browse installed apps.",
             DeckUiFormat.appsDisconnectedMessage(null)
         )
+        assertEquals(
+            "Installed app browsing isn't supported over ATV on Living Room TV. Use pinned shortcuts or switch to ADB (port 5555).",
+            DeckUiFormat.appsUnsupportedMessage(DeviceProtocol.ATV_V2, "Living Room TV")
+        )
+        assertEquals(
+            "Installed app browsing isn't supported over this protocol on this device. Use pinned shortcuts or switch to ADB (port 5555).",
+            DeckUiFormat.appsUnsupportedMessage(null, null)
+        )
     }
 
     @Test

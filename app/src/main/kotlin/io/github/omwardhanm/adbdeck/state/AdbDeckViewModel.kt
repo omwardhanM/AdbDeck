@@ -3,6 +3,7 @@ package io.github.omwardhanm.adbdeck.state
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.omwardhanm.adbdeck.BuildConfig
 import com.adbdeck.android.AndroidAdbDeckFactory
 import com.adbdeck.core.model.ConnectionStatus
 import com.adbdeck.core.model.DeckEvent
@@ -367,11 +368,14 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
     fun refreshInstalledApps() {
         val active = _uiState.value.deck.activeDevice
         val deviceId = active?.device?.id ?: return
+        val deviceChanged = _uiState.value.apps.loadedForDeviceId != deviceId
         if (active.status !is ConnectionStatus.Connected) {
             _uiState.update {
                 it.copy(
                     apps = it.apps.copy(
                         loading = false,
+                        items = if (deviceChanged) emptyList() else it.apps.items,
+                        loadedForDeviceId = if (deviceChanged) null else it.apps.loadedForDeviceId,
                         error = DeckUiFormat.appsDisconnectedMessage(active.device.displayName)
                     )
                 )
@@ -379,7 +383,14 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         _uiState.update {
-            it.copy(apps = it.apps.copy(loading = true, error = null))
+            it.copy(
+                apps = it.apps.copy(
+                    loading = true,
+                    items = if (deviceChanged) emptyList() else it.apps.items,
+                    loadedForDeviceId = if (deviceChanged) null else it.apps.loadedForDeviceId,
+                    error = null
+                )
+            )
         }
         viewModelScope.launch {
             engine.listInstalledApps(deviceId).fold(
@@ -396,15 +407,21 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
                     }
                 },
                 onFailure = { err ->
-                    val friendly = if (err.message?.startsWith("Device not connected:") == true) {
-                        DeckUiFormat.appsDisconnectedMessage(active.device.displayName)
-                    } else {
-                        err.message ?: DeckUiFormat.appsDisconnectedMessage(active.device.displayName)
+                    val msg = err.message.orEmpty()
+                    val friendly = when {
+                        err is UnsupportedOperationException || msg.contains("not supported", ignoreCase = true) ->
+                            DeckUiFormat.appsUnsupportedMessage(active.device.endpoint.protocol, active.device.displayName)
+                        msg.startsWith("Device not connected:") ->
+                            DeckUiFormat.appsDisconnectedMessage(active.device.displayName)
+                        msg.isNotBlank() -> msg
+                        else -> DeckUiFormat.appsDisconnectedMessage(active.device.displayName)
                     }
                     _uiState.update {
                         it.copy(
                             apps = it.apps.copy(
                                 loading = false,
+                                items = emptyList(),
+                                loadedForDeviceId = null,
                                 error = friendly
                             )
                         )
@@ -457,6 +474,43 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             engine.refreshPowerState().onFailure { err ->
                 showBanner(err.message ?: "Power query unavailable", BannerTone.WARNING)
+            }
+        }
+    }
+
+    fun checkForUpdates() {
+        if (_uiState.value.update.checking) return
+        _uiState.update {
+            it.copy(update = it.update.copy(checking = true, statusMessage = null))
+        }
+        viewModelScope.launch {
+            val result = UpdateChecker.fetchLatestRelease(
+                currentVersion = BuildConfig.VERSION_NAME,
+                userAgent = "AdbDeck/${BuildConfig.VERSION_NAME}"
+            )
+            _uiState.update { current ->
+                when (result) {
+                    is UpdateCheckResult.UpdateAvailable -> current.copy(
+                        update = UpdateUiState(
+                            checking = false,
+                            available = result.update,
+                            statusMessage = null
+                        )
+                    )
+                    UpdateCheckResult.UpToDate -> current.copy(
+                        update = UpdateUiState(
+                            checking = false,
+                            available = null,
+                            statusMessage = "You're up to date (v${BuildConfig.VERSION_NAME})."
+                        )
+                    )
+                    is UpdateCheckResult.Failed -> current.copy(
+                        update = current.update.copy(
+                            checking = false,
+                            statusMessage = result.message
+                        )
+                    )
+                }
             }
         }
     }

@@ -120,7 +120,7 @@ class NsdDiscoveryProvider(context: Context) : DiscoveryProvider {
     @Synchronized
     override fun stop() {
         val manager = nsdManager
-        activeListeners.values.toList().forEach { listener ->
+        ArrayList(activeListeners.values).forEach { listener ->
             try {
                 manager?.stopServiceDiscovery(listener)
             } catch (_: Exception) {
@@ -128,7 +128,7 @@ class NsdDiscoveryProvider(context: Context) : DiscoveryProvider {
         }
         activeListeners.clear()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && manager != null) {
-            api34Callbacks.keys.toList().forEach { unregisterApi34Callback(it) }
+            ArrayList(api34Callbacks.keys).forEach { unregisterApi34Callback(it) }
         }
         resolverJob?.cancel()
         resolverJob = null
@@ -274,7 +274,7 @@ class NsdDiscoveryProvider(context: Context) : DiscoveryProvider {
     }
 
     private fun publish() {
-        _endpoints.value = resolved.values.toList()
+        _endpoints.value = ArrayList(resolved.values)
     }
 
     private data class ServiceSpec(

@@ -50,7 +50,8 @@ enum class RemoteGlyph {
     PIN_FILLED,
     SCAN,
     CODE,
-    FEEDBACK
+    FEEDBACK,
+    DOWNLOAD
 }
 
 /**
@@ -335,6 +336,24 @@ fun RemoteIcon(
                 drawPath(bubble, tint, style = s)
                 drawLine(tint, Offset(w * 0.31f, h * 0.38f), Offset(w * 0.69f, h * 0.38f), sw, StrokeCap.Round)
                 drawLine(tint, Offset(w * 0.31f, h * 0.52f), Offset(w * 0.55f, h * 0.52f), sw, StrokeCap.Round)
+            }
+            RemoteGlyph.DOWNLOAD -> {
+                drawLine(tint, Offset(cx, h * 0.18f), Offset(cx, h * 0.62f), sw, StrokeCap.Round)
+                val arrow = Path().apply {
+                    moveTo(w * 0.32f, h * 0.45f)
+                    lineTo(cx, h * 0.64f)
+                    lineTo(w * 0.68f, h * 0.45f)
+                }
+                drawPath(arrow, tint, style = s)
+                val tray = Path().apply {
+                    moveTo(w * 0.18f, h * 0.66f)
+                    lineTo(w * 0.18f, h * 0.78f)
+                    quadraticTo(w * 0.18f, h * 0.83f, w * 0.24f, h * 0.83f)
+                    lineTo(w * 0.76f, h * 0.83f)
+                    quadraticTo(w * 0.82f, h * 0.83f, w * 0.82f, h * 0.78f)
+                    lineTo(w * 0.82f, h * 0.66f)
+                }
+                drawPath(tray, tint, style = s)
             }
         }
     }
