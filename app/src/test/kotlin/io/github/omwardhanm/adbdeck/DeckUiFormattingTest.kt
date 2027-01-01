@@ -1,0 +1,102 @@
+package io.github.omwardhanm.adbdeck
+
+import io.github.omwardhanm.adbdeck.state.DeckTab
+import io.github.omwardhanm.adbdeck.state.DeckUiFormat
+import io.github.omwardhanm.adbdeck.state.DeckUiState
+import com.adbdeck.core.model.ConnectionStatus
+import com.adbdeck.core.model.DeckState
+import com.adbdeck.core.model.DeviceEndpoint
+import com.adbdeck.core.model.DeviceId
+import com.adbdeck.core.model.DeviceProfile
+import com.adbdeck.core.model.DeviceProtocol
+import com.adbdeck.core.model.DeviceRecord
+import com.adbdeck.core.model.DeviceState
+import com.adbdeck.core.model.KeyGroup
+import com.adbdeck.core.model.PairingChallenge
+import com.adbdeck.core.model.PowerState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DeckUiFormattingTest {
+
+    @Test
+    fun protocolBadgeAndStbClassification() {
+        assertEquals("ADB", DeckUiFormat.protocolBadge(DeviceProtocol.ADB_TCP))
+        assertEquals("ATV", DeckUiFormat.protocolBadge(DeviceProtocol.ATV_V2))
+        assertEquals("TLS", DeckUiFormat.protocolBadge(DeviceProtocol.ADB_TLS))
+
+        assertTrue(DeckUiFormat.isStbProfile(DeviceProfile.JIO_STB))
+        assertTrue(DeckUiFormat.isStbProfile(DeviceProfile.AIRTEL_XSTREAM))
+        assertTrue(DeckUiFormat.isStbProfile(DeviceProfile.OTHER_STB))
+        assertFalse(DeckUiFormat.isStbProfile(DeviceProfile.GOOGLE_TV))
+        assertFalse(DeckUiFormat.isStbProfile(DeviceProfile.GENERIC_ANDROID_TV))
+    }
+
+    @Test
+    fun pairingCodeSanitizers() {
+        assertEquals("A1B2F9", DeckUiFormat.sanitizeHexCode("a1-b2:z!f9c0", maxLength = 6))
+        assertEquals("482913", DeckUiFormat.sanitizeNumericPin("48-29 a13 99", maxLength = 6))
+    }
+
+    @Test
+    fun statusAndPowerLabels() {
+        assertEquals("Connected · 7ms", DeckUiFormat.statusLabel(ConnectionStatus.Connected(10L, "TV", 7L)))
+        assertEquals("Connected", DeckUiFormat.statusLabel(ConnectionStatus.Connected(10L, "TV", null)))
+        assertEquals("Allow on TV", DeckUiFormat.statusLabel(ConnectionStatus.AwaitingAuthorization(PairingChallenge.ConfirmOnDevice)))
+        assertEquals("Enter hex code", DeckUiFormat.statusLabel(ConnectionStatus.AwaitingAuthorization(PairingChallenge.EnterHexCode(6))))
+        assertEquals("Enter 6-digit PIN", DeckUiFormat.statusLabel(ConnectionStatus.AwaitingAuthorization(PairingChallenge.EnterWirelessPin(6, 37891))))
+        assertEquals("Awake", DeckUiFormat.powerLabel(PowerState.AWAKE))
+        assertEquals(
+            "Connect to JHSD200 to browse installed apps.",
+            DeckUiFormat.appsDisconnectedMessage("JHSD200")
+        )
+        assertEquals(
+            "Connect to a TV or STB to browse installed apps.",
+            DeckUiFormat.appsDisconnectedMessage(null)
+        )
+    }
+
+    @Test
+    fun recommendedTabAndDisplayNamePreference() {
+        assertEquals(
+            DeckTab.NUM,
+            DeckUiFormat.defaultTabForGroups(
+                listOf(KeyGroup.POWER, KeyGroup.NAVIGATION, KeyGroup.VOLUME, KeyGroup.STB_CHANNELS, KeyGroup.STB_COLOR)
+            )
+        )
+        assertEquals(
+            DeckTab.DECK,
+            DeckUiFormat.defaultTabForGroups(
+                listOf(KeyGroup.POWER, KeyGroup.NAVIGATION, KeyGroup.VOLUME, KeyGroup.MEDIA)
+            )
+        )
+
+        val d1 = DeviceId("d1")
+        val adbSerial = DeviceRecord(
+            d1,
+            DeviceEndpoint("192.168.29.201"),
+            friendlyName = "adb-STBSERIAL1",
+            model = "JHSD200",
+            profile = DeviceProfile.JIO_STB
+        )
+        assertEquals("JHSD200", adbSerial.displayName)
+
+        val atvNamed = DeviceRecord(
+            DeviceId("d2"),
+            DeviceEndpoint("192.168.29.202", 6466, DeviceProtocol.ATV_V2),
+            friendlyName = "Living Room TV",
+            model = "Y Series"
+        )
+        assertEquals("Living Room TV", atvNamed.displayName)
+
+        val ui = DeckUiState(
+            deck = DeckState(
+                activeDeviceId = d1,
+                devices = listOf(DeviceState(device = adbSerial, status = ConnectionStatus.Connected(1L)))
+            )
+        )
+        assertTrue(ui.showStbColorRow)
+    }
+}

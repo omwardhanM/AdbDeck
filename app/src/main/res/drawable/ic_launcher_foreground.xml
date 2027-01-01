@@ -1,0 +1,47 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle bottom thickness lip matching adbdeck_icon_1_dpad_squircle.jpg -->
+    <path
+        android:fillColor="#DCE3EC"
+        android:pathData="M54,24.8a30,30 0 1,0 0,60a30,30 0 1,0 0,-60z" />
+    <!-- Pure white circular D-pad disc (60dp diameter inside 66dp adaptive safe zone) -->
+    <path
+        android:fillColor="#F8F9FB"
+        android:pathData="M54,24a30,30 0 1,0 0,60a30,30 0 1,0 0,-60z" />
+    <!-- Four bold rounded cobalt chevron notches -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M48.5,36L54,30.5L59.5,36"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeColor="#0467BE" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M48.5,72L54,77.5L59.5,72"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeColor="#0467BE" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M36,48.5L30.5,54L36,59.5"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeColor="#0467BE" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M72,48.5L77.5,54L72,59.5"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeColor="#0467BE" />
+    <!-- Center solid cobalt continuous-curvature squircle OK button -->
+    <path
+        android:fillColor="#1465C0"
+        android:pathData="M54,44.2C61.4,44.2 63.8,46.6 63.8,54C63.8,61.4 61.4,63.8 54,63.8C46.6,63.8 44.2,61.4 44.2,54C44.2,46.6 46.6,44.2 54,44.2Z" />
+</vector>
