@@ -3,12 +3,10 @@
 <br clear="left" />
 
 [![GitHub Release](https://img.shields.io/github/v/release/omwardhanM/AdbDeck?label=Release&style=flat&labelColor=1e232e&color=0969da&logo=github&logoColor=white)](https://github.com/omwardhanM/AdbDeck/releases)
-[![Android](https://img.shields.io/badge/Android-API%2024%2B-3DDC84?style=flat&labelColor=1e232e&logo=android&logoColor=white)](#installation)
+[![Android](https://img.shields.io/badge/-Android-3DDC84?style=flat&labelColor=1e232e&logo=android&logoColor=white)](#installation)
 [![Material 3 Expressive](https://img.shields.io/badge/UI-Material%203%20Expressive-0061A4?style=flat&labelColor=1e232e&logo=jetpackcompose&logoColor=white)](#ui-screenshots)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.3-7F52FF?style=flat&labelColor=1e232e&logo=kotlin&logoColor=white)](#architecture)
-[![Git SHA-256](https://img.shields.io/badge/Git-SHA--256-0969da?style=flat&labelColor=1e232e&logo=git&logoColor=white)](#building-from-source)
 [![License](https://img.shields.io/github/license/omwardhanM/AdbDeck?label=License&style=flat&labelColor=1e232e&color=4b5563)](LICENSE)
-[![Issues](https://img.shields.io/github/issues/omwardhanM/AdbDeck?label=Feedback&style=flat&labelColor=1e232e&color=4b5563)](https://github.com/omwardhanM/AdbDeck/issues/new)
 
 A fast, lightweight, performance-oriented **multi-device Android TV & Set-Top Box remote control app** built natively with Kotlin, Jetpack Compose, and **Material 3 Expressive** — designed to work over local Wi-Fi including **Jio STBs** without accounts, cloud relays, or heavy background bloat.
 
@@ -42,6 +40,19 @@ AdbDeck supports **all three** Android TV / STB pairing and control protocols be
 - **Modern Material 3 Expressive UI**: Non-overlapping `Deck`, `Num` (with STB Red/Green/Yellow/Blue keys), and `Media` tabs, shape-morphing D-pad OK button, hold-to-repeat rockers, Dynamic Color (with clean blue fallback), compact pinned app chips, and a quick system **Cast** shortcut (`ACTION_CAST_SETTINGS`).
 - **Tiny, Zero-Bloat Core**: Pure-JVM protocol modules (`756 KB` unshrunk combined) with zero `protobuf-java`, zero BouncyCastle, zero OkHttp/Ktor, zero RxJava, and zero Firebase/analytics.
 
+## Installation
+
+Prebuilt signed APKs are published on [GitHub Releases](https://github.com/omwardhanM/AdbDeck/releases) with `SHA256SUMS.txt` checksums.
+
+| Variant | File | Best For |
+| :--- | :--- | :--- |
+| **`arm64-v8a`** *(recommended)* | [`AdbDeck-v1.0.5-arm64-v8a.apk`](https://github.com/omwardhanM/AdbDeck/releases/download/v1.0.5/AdbDeck-v1.0.5-arm64-v8a.apk) | Most modern Android phones & tablets |
+| **`armeabi-v7a`** | [`AdbDeck-v1.0.5-armeabi-v7a.apk`](https://github.com/omwardhanM/AdbDeck/releases/download/v1.0.5/AdbDeck-v1.0.5-armeabi-v7a.apk) | Older 32-bit Android devices |
+| **`x86_64`** | [`AdbDeck-v1.0.5-x86_64.apk`](https://github.com/omwardhanM/AdbDeck/releases/download/v1.0.5/AdbDeck-v1.0.5-x86_64.apk) | x86_64 tablets, emulators & ChromeOS |
+| **`universal`** | [`AdbDeck-v1.0.5-universal.apk`](https://github.com/omwardhanM/AdbDeck/releases/download/v1.0.5/AdbDeck-v1.0.5-universal.apk) | Works on any device (includes `x86`) |
+
+Verify downloads with `sha256sum -c SHA256SUMS.txt --ignore-missing`.
+
 ## Supported Protocols
 
 | Protocol | Ports | Pairing Method | Best For |
@@ -69,19 +80,6 @@ AdbDeck supports **all three** Android TV / STB pairing and control protocols be
 
 </details>
 
-## Installation
-
-Prebuilt signed APKs are published on [GitHub Releases](https://github.com/omwardhanM/AdbDeck/releases) with `SHA256SUMS.txt` checksums.
-
-| Variant | File | Best For |
-| :--- | :--- | :--- |
-| **`arm64-v8a`** *(recommended)* | `AdbDeck-<version>-arm64-v8a.apk` | Most modern Android phones & tablets |
-| **`armeabi-v7a`** | `AdbDeck-<version>-armeabi-v7a.apk` | Older 32-bit Android devices |
-| **`x86_64`** | `AdbDeck-<version>-x86_64.apk` | x86_64 tablets, emulators & ChromeOS |
-| **`universal`** | `AdbDeck-<version>-universal.apk` | Works on any device (includes `x86`) |
-
-Verify downloads with `sha256sum -c SHA256SUMS.txt --ignore-missing`.
-
 ## Troubleshooting
 
 - **TV or STB doesn't appear under Nearby**: Make sure your phone and TV/STB are on the same Wi-Fi subnet (disable router *AP/Client Isolation* and avoid guest Wi-Fi), then tap **`Scan`**.
@@ -107,7 +105,7 @@ cd AdbDeck
 
 ## Contributing & Feedback
 
-Found a bug or want to request support for a TV/STB? Open an issue at [GitHub Issues](https://github.com/omwardhanM/AdbDeck/issues/new).
+Report bugs, request device support, or submit feedback via [GitHub Issues](https://github.com/omwardhanM/AdbDeck/issues/new).
 
 ## License
 
