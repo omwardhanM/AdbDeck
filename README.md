@@ -22,8 +22,6 @@ AdbDeck supports **all three** Android TV / STB pairing and control protocols be
 | :---: | :---: | :---: |
 | <img src="docs/screenshots/devices.png" width="250" alt="Devices sheet" /> | <img src="docs/screenshots/apps.png" width="250" alt="Apps & Shortcuts sheet" /> | <img src="docs/screenshots/settings.png" width="250" alt="Settings sheet" /> |
 
-> Local IP addresses are intentionally blurred in the screenshots above.
-
 ## Quick Start
 
 1. **Install AdbDeck** on your Android phone (`minSdk 24`, Android 7.0+) on the same Wi-Fi network as your TV or Set-Top Box.
