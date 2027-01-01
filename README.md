@@ -2,7 +2,8 @@
 
 <br clear="left" />
 
-[![Android](https://img.shields.io/badge/Android-API%2024%2B-3DDC84?style=flat&labelColor=1e232e&logo=android&logoColor=white)](#building-from-source)
+[![GitHub Release](https://img.shields.io/github/v/release/omwardhanM/AdbDeck?label=Release&style=flat&labelColor=1e232e&color=0969da&logo=github&logoColor=white)](https://github.com/omwardhanM/AdbDeck/releases)
+[![Android](https://img.shields.io/badge/Android-API%2024%2B-3DDC84?style=flat&labelColor=1e232e&logo=android&logoColor=white)](#installation)
 [![Material 3 Expressive](https://img.shields.io/badge/UI-Material%203%20Expressive-0061A4?style=flat&labelColor=1e232e&logo=jetpackcompose&logoColor=white)](#ui-screenshots)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.3-7F52FF?style=flat&labelColor=1e232e&logo=kotlin&logoColor=white)](#architecture)
 [![Git SHA-256](https://img.shields.io/badge/Git-SHA--256-0969da?style=flat&labelColor=1e232e&logo=git&logoColor=white)](#building-from-source)
@@ -67,6 +68,19 @@ AdbDeck supports **all three** Android TV / STB pairing and control protocols be
 | `app` | Android App | Material 3 Expressive Jetpack Compose UI (`io.github.omwardhanm.adbdeck`) |
 
 </details>
+
+## Installation
+
+Prebuilt signed APKs are published on [GitHub Releases](https://github.com/omwardhanM/AdbDeck/releases) with `SHA256SUMS.txt` checksums.
+
+| Variant | File | Best For |
+| :--- | :--- | :--- |
+| **`arm64-v8a`** *(recommended)* | `AdbDeck-<version>-arm64-v8a.apk` | Most modern Android phones & tablets |
+| **`armeabi-v7a`** | `AdbDeck-<version>-armeabi-v7a.apk` | Older 32-bit Android devices |
+| **`x86_64`** | `AdbDeck-<version>-x86_64.apk` | x86_64 tablets, emulators & ChromeOS |
+| **`universal`** | `AdbDeck-<version>-universal.apk` | Works on any device (includes `x86`) |
+
+Verify downloads with `sha256sum -c SHA256SUMS.txt --ignore-missing`.
 
 ## Troubleshooting
 
