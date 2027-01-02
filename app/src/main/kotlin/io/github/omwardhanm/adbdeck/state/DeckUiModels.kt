@@ -56,6 +56,7 @@ data class StatusBanner(
 
 data class AppsSheetState(
     val loading: Boolean = false,
+    val clearing: Boolean = false,
     val items: List<AppEntry> = emptyList(),
     val error: String? = null,
     val query: String = "",
@@ -93,6 +94,13 @@ data class DeckUiState(
 ) {
     val activeDeviceConnected: Boolean
         get() = deck.activeDevice?.status is ConnectionStatus.Connected
+
+    val supportsAdbShell: Boolean
+        get() = when (deck.activeDevice?.device?.endpoint?.protocol) {
+            DeviceProtocol.ADB_TCP,
+            DeviceProtocol.ADB_TLS -> true
+            else -> false
+        }
 
     val showStbColorRow: Boolean
         get() = DeckUiFormat.isStbProfile(deck.activeDevice?.device?.profile)

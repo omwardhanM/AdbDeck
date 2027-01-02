@@ -552,6 +552,42 @@ class AdbDeckViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun clearBackgroundApps() {
+        val snap = _uiState.value
+        if (snap.apps.clearing) return
+        val active = engine.state.value.activeDevice ?: return
+        if (active.status !is ConnectionStatus.Connected) {
+            showBanner(DeckUiFormat.appsDisconnectedMessage(active.device.displayName), BannerTone.WARNING)
+            return
+        }
+        val protocol = active.device.endpoint.protocol
+        if (protocol != DeviceProtocol.ADB_TCP && protocol != DeviceProtocol.ADB_TLS) {
+            showBanner("Clearing background apps requires ADB.", BannerTone.WARNING)
+            return
+        }
+        val deviceId = active.device.id
+        _uiState.update { it.copy(apps = it.apps.copy(clearing = true)) }
+        viewModelScope.launch {
+            try {
+                engine.clearRecentApps(deviceId).fold(
+                    onSuccess = { count ->
+                        val msg = when (count) {
+                            0 -> "No background apps to clear"
+                            1 -> "Closed 1 background app"
+                            else -> "Closed $count background apps"
+                        }
+                        showBanner(msg, BannerTone.SUCCESS)
+                    },
+                    onFailure = { err ->
+                        showBanner(err.message ?: "Couldn't clear background apps", BannerTone.ERROR)
+                    }
+                )
+            } finally {
+                _uiState.update { it.copy(apps = it.apps.copy(clearing = false)) }
+            }
+        }
+    }
+
     fun checkForUpdates() {
         if (_uiState.value.update.checking) return
         _uiState.update {

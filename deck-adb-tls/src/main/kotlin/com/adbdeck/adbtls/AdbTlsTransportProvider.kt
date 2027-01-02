@@ -262,6 +262,7 @@ private class AdbTlsSession(
     override suspend fun sendText(text: String, submit: Boolean): Result<Unit> = delegate.sendText(text, submit)
     override suspend fun launchApp(target: LaunchTarget): Result<Unit> = delegate.launchApp(target)
     override suspend fun listLaunchableApps(): Result<List<AppEntry>> = delegate.listLaunchableApps()
+    override suspend fun clearRecentApps(): Result<Int> = delegate.clearRecentApps()
     override suspend fun queryPowerState(): Result<PowerState> = delegate.queryPowerState()
 
     override suspend fun disconnect() {

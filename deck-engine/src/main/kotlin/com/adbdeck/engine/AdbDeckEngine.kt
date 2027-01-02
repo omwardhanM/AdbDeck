@@ -652,6 +652,14 @@ class AdbDeckEngine(
         }
     }
 
+    suspend fun clearRecentApps(deviceId: DeviceId? = null): Result<Int> {
+        val id = resolveTargetId(deviceId)
+            ?: return Result.failure(AdbDeckException(DeckError.NotConnected(DeviceId(""))))
+        val session = sessionsMutex.withLock { sessions[id] }
+            ?: return Result.failure(AdbDeckException(DeckError.NotConnected(id)))
+        return session.clearRecentApps()
+    }
+
     suspend fun refreshPowerState(deviceId: DeviceId? = null): Result<PowerState> {
         val id = resolveTargetId(deviceId)
             ?: return Result.failure(AdbDeckException(DeckError.NotConnected(DeviceId(""))))

@@ -85,6 +85,8 @@ interface TransportSession {
     suspend fun sendText(text: String, submit: Boolean = false): Result<Unit>
     suspend fun launchApp(target: LaunchTarget): Result<Unit>
     suspend fun listLaunchableApps(): Result<List<AppEntry>>
+    suspend fun clearRecentApps(): Result<Int> =
+        Result.failure(UnsupportedOperationException(DeckError.UnsupportedOperation("clearRecentApps", protocol).message))
     suspend fun queryPowerState(): Result<PowerState>
     suspend fun disconnect()
     suspend fun close()

@@ -85,9 +85,31 @@ object AdbAppInspector {
     const val LAUNCHER_QUERY_COMMAND =
         "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER"
     const val PM_USER_PACKAGES_COMMAND = "pm list packages -3"
+    const val HOME_PACKAGE_COMMAND =
+        "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null | tail -n 1"
+    const val RECENTS_DUMP_COMMAND = "dumpsys activity recents"
     const val POWER_STATE_COMMAND = "dumpsys power | grep -m1 'mWakefulness='"
 
     private val COMPONENT_REGEX = Regex("^([a-zA-Z0-9_]+(?:\\.[a-zA-Z0-9_]+)+)/([a-zA-Z0-9_.\\$]+)$")
+    private val PACKAGE_REGEX = Regex("^[a-zA-Z0-9_]+(?:\\.[a-zA-Z0-9_]+)+$")
+    private val RECENT_FIELD_REGEX = Regex(
+        """\b(?:affinity|realActivity|baseActivity|origActivity|cmp)=([^\s}/,]+)"""
+    )
+    private val PROTECTED_PACKAGES = setOf(
+        "android",
+        "com.android.systemui",
+        "com.android.settings",
+        "com.android.tv.settings",
+        "com.google.android.tvlauncher",
+        "com.google.android.apps.tv.launcherx",
+        "com.google.android.leanbacklauncher",
+        "com.google.android.apps.nexuslauncher"
+    )
+    private val PROTECTED_PREFIXES = listOf(
+        "com.android.launcher",
+        "com.google.android.inputmethod.",
+        "com.android.inputmethod."
+    )
 
     fun parseActivities(output: String): List<AppEntry> {
         val seen = linkedMapOf<String, AppEntry>()
@@ -177,6 +199,69 @@ object AdbAppInspector {
         return connection.exec(PM_USER_PACKAGES_COMMAND, timeoutMs = timeoutMs).map { res ->
             parsePmPackages(res.stdout)
         }
+    }
+
+    fun parseHomePackage(output: String): String? {
+        val lastLine = output.lineSequence()
+            .map { it.trim() }
+            .lastOrNull { it.isNotEmpty() }
+            ?: return null
+        val pkg = lastLine.substringBefore('/').trim()
+        return pkg.takeIf { PACKAGE_REGEX.matches(it) }
+    }
+
+    fun parseRecentPackages(
+        output: String,
+        protectedPackages: Set<String> = emptySet()
+    ): List<String> {
+        val packages = linkedSetOf<String>()
+        for (match in RECENT_FIELD_REGEX.findAll(output)) {
+            val raw = match.groupValues[1].trim()
+            // Android 10+ may prefix task affinity with "<uid>:" and/or suffix ":<process>".
+            val head = raw.substringBefore(':')
+            val withoutUid = if (head.isNotEmpty() && head.all { it.isDigit() }) {
+                raw.substringAfter(':')
+            } else {
+                raw
+            }
+            val pkg = withoutUid.substringBefore(':').substringBefore('/').trim()
+            if (!PACKAGE_REGEX.matches(pkg)) continue
+            if (isProtectedPackage(pkg, protectedPackages)) continue
+            packages.add(pkg)
+        }
+        return packages.toList()
+    }
+
+    fun buildClearAppsCommand(packages: List<String>): String {
+        if (packages.isEmpty()) return "am kill-all"
+        val stops = packages.joinToString("; ") { "am force-stop ${AdbProtocol.escapeShellArg(it)}" }
+        return "$stops; am kill-all"
+    }
+
+    private fun isProtectedPackage(pkg: String, extraProtected: Set<String>): Boolean {
+        if (pkg in PROTECTED_PACKAGES || pkg in extraProtected) return true
+        return PROTECTED_PREFIXES.any { pkg.startsWith(it) }
+    }
+
+    suspend fun clearRecentApps(
+        connection: AdbConnection,
+        timeoutMs: Long = 5_000L
+    ): Result<Int> {
+        val homeResult = connection.exec(HOME_PACKAGE_COMMAND, timeoutMs = timeoutMs)
+        homeResult.onFailure { err ->
+            val deckErr = (err as? AdbDeckException)?.error
+            if (!connection.isOpen || deckErr is DeckError.StreamClosed || deckErr is DeckError.Timeout) {
+                return Result.failure(err)
+            }
+        }
+        val homePkg = homeResult.getOrNull()?.stdout?.let(::parseHomePackage)
+        val extraProtected = if (homePkg != null) setOf(homePkg) else emptySet()
+
+        val recents = connection.exec(RECENTS_DUMP_COMMAND, timeoutMs = timeoutMs)
+            .getOrElse { return Result.failure(it) }
+        val packages = parseRecentPackages(recents.stdout, extraProtected)
+        val command = buildClearAppsCommand(packages)
+        return connection.exec(command, timeoutMs = timeoutMs).map { packages.size }
     }
 
     suspend fun queryPowerState(

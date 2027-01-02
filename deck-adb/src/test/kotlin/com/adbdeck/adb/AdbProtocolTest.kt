@@ -165,4 +165,46 @@ class AdbProtocolTest {
             AdbAppInspector.buildLaunchCommand(LaunchTarget.Uri("https://www.youtube.com"))
         )
     }
+
+    @Test
+    fun appInspector_parsesHomeAndRecentsFilteringProtectedPackagesAndBuildsClearCmd() {
+        val home = AdbAppInspector.parseHomePackage(
+            "priority=0 preferredOrder=0\ncom.google.android.apps.tv.launcherx/.home.HomeActivity\n"
+        )
+        assertEquals("com.google.android.apps.tv.launcherx", home)
+        assertEquals(null, AdbAppInspector.parseHomePackage("No activity found"))
+
+        val recentsDump = """
+            ACTIVITY MANAGER RECENT TASKS (dumpsys activity recents)
+              * Recent #0: Task{1234 #10 visible=true type=home A=10012:com.custom.tvhome}
+                affinity=10012:com.custom.tvhome
+                realActivity=com.custom.tvhome/.MainActivity
+              * Recent #1: Task{2345 #11 A=10042:com.netflix.ninja}
+                affinity=10042:com.netflix.ninja:remote
+                baseActivity=com.netflix.ninja/.MainActivity
+                intent={act=android.intent.action.MAIN cmp=com.netflix.ninja/.MainActivity}
+              * Recent #2: Task{3456 #12 A=10045:com.google.android.youtube.tv}
+                realActivity=com.google.android.youtube.tv/com.google.android.apps.youtube.tv.activity.ShellActivity
+              * Recent #3: Task{4567 #13 A=1000:com.android.tv.settings}
+                realActivity=com.android.tv.settings/.MainSettings
+              * Recent #4: Task{5678 #14 A=10020:com.android.systemui}
+                realActivity=com.google.android.inputmethod.latin/.LatinIME
+                origActivity=com.jio.media.jiotvplus/.LauncherAlias
+                cmp=bad;rm -rf /
+              * Recent #5: Task{6789 #15 A=1000:android}
+                realActivity=com.android.launcher3/.Launcher
+        """.trimIndent()
+
+        val filtered = AdbAppInspector.parseRecentPackages(recentsDump, protectedPackages = setOf("com.custom.tvhome"))
+        assertEquals(
+            listOf("com.netflix.ninja", "com.google.android.youtube.tv", "com.jio.media.jiotvplus"),
+            filtered
+        )
+
+        assertEquals(
+            "am force-stop 'com.netflix.ninja'; am force-stop 'com.google.android.youtube.tv'; am kill-all",
+            AdbAppInspector.buildClearAppsCommand(listOf("com.netflix.ninja", "com.google.android.youtube.tv"))
+        )
+        assertEquals("am kill-all", AdbAppInspector.buildClearAppsCommand(emptyList()))
+    }
 }

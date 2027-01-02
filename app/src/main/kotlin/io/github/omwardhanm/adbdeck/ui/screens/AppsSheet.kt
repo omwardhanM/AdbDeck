@@ -1,5 +1,9 @@
 package io.github.omwardhanm.adbdeck.ui.screens
 
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +29,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledIconToggleButton
@@ -55,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.omwardhanm.adbdeck.state.DeckUiFormat
 import io.github.omwardhanm.adbdeck.state.DeckUiState
+import io.github.omwardhanm.adbdeck.ui.components.ExpressiveBannerPill
 import io.github.omwardhanm.adbdeck.ui.components.RemoteGlyph
 import io.github.omwardhanm.adbdeck.ui.components.RemoteIcon
 import com.adbdeck.core.model.LaunchTarget
@@ -65,13 +71,15 @@ fun AppsSheet(
     state: DeckUiState,
     onDismiss: () -> Unit,
     onRefreshApps: () -> Unit,
+    onClearBackgroundApps: () -> Unit,
     onSearchChange: (String) -> Unit,
     onLaunchApp: (LaunchTarget) -> Unit,
     onLaunchShortcut: (String) -> Unit,
     onTogglePin: (label: String, packageName: String, activityName: String?) -> Unit,
     onMoveShortcut: (String, Int) -> Unit,
     onRemoveShortcut: (String) -> Unit,
-    onReconnectActive: () -> Unit
+    onReconnectActive: () -> Unit,
+    onDismissBanner: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val sheetState = rememberBottomSheetState(
@@ -108,6 +116,7 @@ fun AppsSheet(
         containerColor = cs.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
         LazyColumn(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp),
@@ -123,10 +132,33 @@ fun AppsSheet(
                         style = MaterialTheme.typography.headlineSmall,
                         modifier = Modifier.weight(1f)
                     )
+                    if (state.supportsAdbShell) {
+                        FilledTonalIconButton(
+                            onClick = onClearBackgroundApps,
+                            enabled = state.activeDeviceConnected && !state.apps.clearing,
+                            shapes = IconButtonDefaults.shapes(),
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            if (state.apps.clearing) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else {
+                                RemoteIcon(
+                                    glyph = RemoteGlyph.CLEAR_ALL,
+                                    size = 20.dp,
+                                    contentDescription = "Clear background apps"
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
                     FilledTonalIconButton(
                         onClick = onRefreshApps,
                         enabled = !state.apps.loading,
-                        shapes = IconButtonDefaults.shapes()
+                        shapes = IconButtonDefaults.shapes(),
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Refresh apps")
                     }
@@ -379,6 +411,17 @@ fun AppsSheet(
                         }
                     }
                 }
+            }
+        }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = state.banner != null,
+                enter = slideInVertically { it / 2 } + fadeIn(),
+                exit = slideOutVertically { it / 2 } + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 20.dp, start = 20.dp, end = 20.dp)
+            ) {
+                state.banner?.let { ExpressiveBannerPill(it, onDismiss = onDismissBanner) }
             }
         }
     }

@@ -98,13 +98,15 @@ class MainActivity : ComponentActivity() {
                         state = state,
                         onDismiss = viewModel::closeSheet,
                         onRefreshApps = viewModel::refreshInstalledApps,
+                        onClearBackgroundApps = viewModel::clearBackgroundApps,
                         onSearchChange = viewModel::updateAppSearchQuery,
                         onLaunchApp = viewModel::launchApp,
                         onLaunchShortcut = viewModel::launchShortcut,
                         onTogglePin = viewModel::togglePinApp,
                         onMoveShortcut = viewModel::moveShortcut,
                         onRemoveShortcut = viewModel::removeShortcut,
-                        onReconnectActive = viewModel::reconnectActive
+                        onReconnectActive = viewModel::reconnectActive,
+                        onDismissBanner = viewModel::dismissBanner
                     )
                     ActiveSheet.KEYBOARD -> KeyboardSheet(
                         textSkipWarning = state.textSkipWarning,

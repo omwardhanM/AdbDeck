@@ -161,6 +161,15 @@ class AdbTransportSession(
         return AdbAppInspector.listLaunchableApps(conn, caps, timeoutMs = config.shellTimeoutMs)
     }
 
+    override suspend fun clearRecentApps(): Result<Int> {
+        val conn = mutex.withLock {
+            val c = connection ?: return Result.failure(AdbDeckException(DeckError.NotConnected(deviceId)))
+            if (!c.isOpen) return Result.failure(AdbDeckException(DeckError.NotConnected(deviceId)))
+            c
+        }
+        return AdbAppInspector.clearRecentApps(conn, timeoutMs = config.shellTimeoutMs)
+    }
+
     override suspend fun queryPowerState(): Result<PowerState> {
         val conn = mutex.withLock {
             val c = connection ?: return Result.failure(AdbDeckException(DeckError.NotConnected(deviceId)))

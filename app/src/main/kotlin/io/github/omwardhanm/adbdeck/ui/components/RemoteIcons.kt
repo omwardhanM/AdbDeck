@@ -49,7 +49,8 @@ enum class RemoteGlyph {
     SCAN,
     CODE,
     FEEDBACK,
-    DOWNLOAD
+    DOWNLOAD,
+    CLEAR_ALL
 }
 
 /**
@@ -340,6 +341,11 @@ fun RemoteIcon(
                     lineTo(w * 0.82f, h * 0.66f)
                 }
                 drawPath(tray, tint, style = s)
+            }
+            RemoteGlyph.CLEAR_ALL -> {
+                drawLine(tint, Offset(w * 0.28f, h * 0.30f), Offset(w * 0.84f, h * 0.30f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.20f, cy), Offset(w * 0.76f, cy), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.12f, h * 0.70f), Offset(w * 0.68f, h * 0.70f), sw, StrokeCap.Round)
             }
         }
     }

@@ -131,4 +131,18 @@ class DeckUiFormattingTest {
         val allSeen = ui.copy(seenNearbyKeys = setOf(DeckUiFormat.nearbyKey(probeEp), DeckUiFormat.nearbyKey(tvEp)))
         assertEquals(0, allSeen.unseenNearbyCount)
     }
+
+    @Test
+    fun supportsAdbShellMatchesProtocol() {
+        fun stateFor(protocol: DeviceProtocol): DeckUiState {
+            val id = DeviceId("d-${protocol.key}")
+            val rec = DeviceRecord(id, DeviceEndpoint("192.168.1.10", protocol.defaultPort, protocol), "Box")
+            return DeckUiState(deck = DeckState(activeDeviceId = id, devices = listOf(DeviceState(rec))))
+        }
+
+        assertTrue(stateFor(DeviceProtocol.ADB_TCP).supportsAdbShell)
+        assertTrue(stateFor(DeviceProtocol.ADB_TLS).supportsAdbShell)
+        assertFalse(stateFor(DeviceProtocol.ATV_V2).supportsAdbShell)
+        assertFalse(DeckUiState().supportsAdbShell)
+    }
 }

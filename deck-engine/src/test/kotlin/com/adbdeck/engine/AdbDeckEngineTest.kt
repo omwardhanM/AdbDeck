@@ -42,6 +42,7 @@ private class MiniFakeStb(
     private var running = true
     val port: Int get() = server.localPort
     val keyLines = CopyOnWriteArrayList<String>()
+    val execCommands = CopyOnWriteArrayList<String>()
     val acceptedConnections = AtomicInteger(0)
     val seenPublicKeys = CopyOnWriteArrayList<String>()
 
@@ -86,10 +87,14 @@ private class MiniFakeStb(
                                     send(AdbProtocol.A_OKAY, sid, cid)
                                     if (dest.startsWith("shell,v2,raw:") && dest.length > "shell,v2,raw:".length) {
                                         val cmd = dest.removePrefix("shell,v2,raw:")
+                                        execCommands.add(cmd)
                                         val out = when {
                                             "ro.product.model" in cmd ->
                                                 "MODEL=$model\nMFG=$manufacturer\nBRAND=$manufacturer\nSDK=$sdk\nCMD_INPUT=1\nCMD_PKG=1\n"
                                             "query-activities" in cmd -> "com.jio.media.jiotvplus/.MainActivity\n"
+                                            "resolve-activity" in cmd -> "com.custom.launcher/.HomeActivity\n"
+                                            "dumpsys activity recents" in cmd ->
+                                                "  * Recent #0: Task{1 #1}\n    affinity=1001:com.custom.launcher\n    realActivity=com.netflix.ninja/.MainActivity\n  * Recent #1: Task{2 #2}\n    realActivity=com.android.systemui/.Recents\n"
                                             "mWakefulness" in cmd -> "  mWakefulness=Awake\n"
                                             else -> ""
                                         }
@@ -134,7 +139,10 @@ class AdbDeckEngineTest {
                     val d2 = engine.addManualDevice("127.0.0.1:${tv.port}", "Bedroom TV").getOrThrow()
 
                     withTimeout(4_000L) {
-                        while (engine.state.value.devices.count { it.status is ConnectionStatus.Connected } < 2) {
+                        while (engine.state.value.devices.count {
+                                it.status is ConnectionStatus.Connected && it.device.sdkInt != null
+                            } < 2
+                        ) {
                             delay(25L)
                         }
                     }
@@ -165,6 +173,9 @@ class AdbDeckEngineTest {
                     val apps = engine.listInstalledApps(d1.id).getOrThrow()
                     assertEquals("com.jio.media.jiotvplus", apps.single().packageName)
                     assertEquals(PowerState.AWAKE, engine.refreshPowerState(d1.id).getOrThrow())
+                    assertEquals(1, engine.clearRecentApps(d1.id).getOrThrow())
+                    assertTrue(jio.execCommands.any { "am force-stop 'com.netflix.ninja'" in it && "am kill-all" in it })
+                    assertTrue(jio.execCommands.none { "am force-stop 'com.custom.launcher'" in it })
 
                     val broadcast = engine.broadcastKey(setOf(d1.id, d2.id), RemoteKey.VOLUME_MUTE)
                     assertEquals(setOf(d1.id, d2.id), broadcast.succeeded)
@@ -233,6 +244,7 @@ class AdbDeckEngineTest {
             val after = engine.state.value.devices.first { it.device.id == dev.id }
             assertTrue(after.status is ConnectionStatus.Connected)
             assertEquals(42, after.volume?.level)
+            assertTrue(engine.clearRecentApps(dev.id).exceptionOrNull() is UnsupportedOperationException)
         } finally {
             engine.shutdown()
         }

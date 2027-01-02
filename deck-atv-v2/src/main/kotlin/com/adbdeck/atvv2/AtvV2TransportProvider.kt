@@ -147,6 +147,9 @@ private class AtvV2Session(
     override suspend fun listLaunchableApps(): Result<List<AppEntry>> =
         Result.failure(UnsupportedOperationException(DeckError.UnsupportedOperation("listInstalledApps", protocol).message))
 
+    override suspend fun clearRecentApps(): Result<Int> =
+        Result.failure(UnsupportedOperationException(DeckError.UnsupportedOperation("clearRecentApps", protocol).message))
+
     override suspend fun queryPowerState(): Result<PowerState> =
         Result.success(PowerState.UNKNOWN)
 
